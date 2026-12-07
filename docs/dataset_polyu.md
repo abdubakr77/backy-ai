@@ -27,13 +27,17 @@
 
 ## How we use it
 
-1. Marker geometry gives a reference trunk angle per frame: the principal axis of the 10 markers.
-2. A per-subject near-upright offset is removed, and a ±10° threshold gives **pseudo-labels**.
-3. Each IMU position is evaluated on its own (and the best one is used by the engine). Backy has the same 3-IMU layout, so device `imu1/2/3` map to PolyU IMU 1/2/3.
+1. **True angle** of every frame: the tilt of the straight line through the 10 markers (PCA), minus the subject's own upright angle (median of their 10 % least tilted frames). Sagittal is + forward, lateral is + right.
+2. **Calibration** (`subject_first_trial`): the first 2 s of each subject's first trial (file names are recording times) give the upright reference for all that subject's trials. Notebook 01 checks with the markers that these first trials start upright.
+3. **IMU 1 only** for the product: it sits 11.5 cm below C7, where the Backy device sits. IMU 2 and IMU 3 are only for comparison.
+4. **Angle mapping:** IMU 1 sees about 2/3 of the marker angle. One straight line per axis (`true ≈ a · imu + b`) is fitted on PolyU and measured with subject-grouped cross-validation (notebook 03).
+5. A threshold (10° by default) turns the angles into labels, for the truth and for the prediction alike.
+
+The markers are the answer key only. They are never a model input, and the device has no markers.
 
 ## Limits to state in every presentation
 
-- The labels are derived from marker geometry. They are not annotations from the authors.
+- The labels come from marker geometry and a threshold. They are not annotations from the authors.
 - Standing bending is not desk sitting. There are no sitting or prolonged-sitting labels.
-- Three IMUs along the spine, versus one Backy device at its own position.
+- The markers measure the whole spine; the device measures the upper back at T4. The line fixes the average difference, not the differences between people.
 - Pure axial rotation (twisting) barely changes the two tilt angles, so it ends up in "Upright".
