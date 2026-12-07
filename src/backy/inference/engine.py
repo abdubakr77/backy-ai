@@ -28,7 +28,8 @@ from backy.processing.orientation import CalibrationFrame, sampling_rate
 
 class StreamingEngine:
     def __init__(self, bundle: ModelBundle | None = None, cfg: BackyConfig | None = None,
-                 profile: UserProfile | None = None, fs_hz: float | None = None, imu_id: int | None = None):
+                 profile: UserProfile | None = None, fs_hz: float | None = None, imu_id: int | None = None,
+                 mount: tuple | None = None):
         self.cfg = cfg or BackyConfig()
         self.bundle = bundle
         self.window_s = bundle.window_s if bundle else self.cfg.windows.window_s
@@ -38,9 +39,8 @@ class StreamingEngine:
         if imu_id is None:
             imu_id = int(bundle.cv_metrics.get("imu_id", 1)) if bundle else 1
         self.imu_id = imu_id
-        # PolyU replay: mount found in notebook 01 (cfg after apply_audit_decisions).
-        # Backy device: cfg.imu.mount (fill from the hardware photo) or right_axis/right_sign.
-        self.mount = self.cfg.imu.mount_for(imu_id)
+        # Backy device: the hardware mount. PolyU replay: pass cfg.imu.polyu_mount[imu_id].
+        self.mount = mount or (self.cfg.imu.device_right_axis, self.cfg.imu.device_right_sign)
         self.policy = AlertPolicy(self.cfg.alerts, profile)
         self.frame: CalibrationFrame | None = None
         self.g_scale = 1.0

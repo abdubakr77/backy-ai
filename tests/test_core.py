@@ -117,13 +117,14 @@ def test_end_to_end_pipeline_and_engine(tmp_path):
 
     sessions, skipped = pipeline.load_polyu(cfg, verbose=False)
     assert len(sessions) == 4 and skipped.empty
-    sessions = pipeline.add_marker_geometry(sessions, cfg)
-    q = pipeline.session_quality(sessions, cfg)
+    sessions = pipeline.add_marker_angles(sessions, cfg)
+    q = pipeline.session_quality(sessions)
     assert (q["marker_valid_ratio"] == 1).all() and q["fs_hz"].between(49, 51).all()
     refs = pipeline.compute_references(sessions, cfg)
-    sessions = pipeline.add_pseudo_labels(sessions, refs, cfg)
-    windows = pipeline.build_windows(sessions, cfg, imu_ids=(1,), verbose=False)
-    train = pipeline.training_view(windows, "posture_core", 0.8)
+    sessions = pipeline.add_true_angles(sessions, refs, cfg)
+    windows = pipeline.build_windows(sessions, cfg, "subject_first_trial", imu_ids=(1,), verbose=False)
+    truth = posture_labels(windows["true_sagittal_deg"], windows["true_lateral_deg"], 10.0)
+    train = windows.assign(posture_core=truth["posture_core"].to_numpy())
     assert set(train["posture_core"]) >= {"Upright", "Forward", "Backward", "Left", "Right"}
 
     # physics baseline must already agree with marker labels on clean synthetic data
@@ -160,7 +161,7 @@ def test_imu_axis_search_finds_mount(tmp_path):
     (tmp_path / "pyproject.toml").write_text("")
     cfg = BackyConfig(paths=Paths(root=tmp_path))
     sessions, _ = pipeline.load_polyu(cfg, verbose=False)
-    sessions = pipeline.add_marker_geometry(sessions, cfg)
+    sessions = pipeline.add_marker_angles(sessions, cfg)
     best = pipeline.imu_axis_search(sessions, 1, cfg).index[0]
     assert best == (0, 1.0), best
 
@@ -220,3 +221,23 @@ def test_engine_on_device_rows_any_rate(tmp_path):
     agree = np.mean([labels[60.0][k] == labels[100.0][k] for k in common])
     assert len(common) > 60 and agree > 0.95, agree
     assert {"Forward", "Backward", "Left", "Right", "Upright"} <= set(labels[100.0].values())
+
+
+def test_subject_first_trial_calibration(tmp_path):
+    from backy import pipeline
+    write_fake_polyu(tmp_path / "data" / "raw" / "polyu", n_subjects=2, sessions_per_subject=2, duration_s=30)
+    (tmp_path / "pyproject.toml").write_text("")
+    cfg = BackyConfig(paths=Paths(root=tmp_path))
+    sessions, _ = pipeline.load_polyu(cfg, verbose=False)
+    sessions = pipeline.add_marker_angles(sessions, cfg)
+    sessions = pipeline.add_true_angles(sessions, pipeline.compute_references(sessions, cfg), cfg)
+
+    first = pipeline.first_trial_ids(sessions)
+    assert first == {"S01": "S01/Trial_1", "S02": "S02/Trial_1"}
+    refs = pipeline.upright_references(sessions, 1, cfg, "subject_first_trial")
+    first_df = next(df for df in sessions if df["session_id"].iloc[0] == "S01/Trial_1")
+    expected = first_df.loc[first_df["t_s"] < cfg.imu.calibration_s, ["imu1_acc_x", "imu1_acc_y", "imu1_acc_z"]].mean()
+    assert np.allclose(refs["S01/Trial_1"], expected) and np.allclose(refs["S01/Trial_2"], expected)
+
+    check = pipeline.check_first_trials(sessions, cfg)
+    assert check["starts_upright"].all() and len(check) == 2

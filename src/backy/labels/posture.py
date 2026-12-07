@@ -87,10 +87,3 @@ def posture_labels(sagittal_deg, lateral_deg, threshold):
     return pd.DataFrame({"sagittal_class": sag_class, "lateral_class": lat_class,
                          "posture": posture, "posture_core": core})
 
-
-def majority(values):
-    """Most common label of a window and its share (purity)."""
-    counts = values.dropna().value_counts()
-    if counts.empty:
-        return None, 0.0
-    return counts.index[0], float(counts.iloc[0] / counts.sum())

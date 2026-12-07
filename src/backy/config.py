@@ -1,131 +1,132 @@
-"""Central configuration for the Backy AI pipeline.
+"""All the settings of the project in one place.
 
-Plain dataclasses (no YAML dependency) so that a notebook can do::
+Use it in a notebook like this:
 
-    from backy.config import BackyConfig
     cfg = BackyConfig()
     cfg.windows.window_s = 3.0
 
-Every number here is an engineering default, not a medical threshold.
-Values marked VERIFY must be confirmed against the real data in
-``notebooks/01_data_audit.ipynb``.
+Every number here is an engineering choice, not a medical threshold.
 """
-from __future__ import annotations
-
 import json
+import os
 from dataclasses import dataclass, field
-from pathlib import Path
 
 
-def find_repo_root(start: Path | None = None) -> Path:
-    """Walk up from ``start`` (default: cwd) until the folder holding pyproject.toml."""
-    here = (start or Path.cwd()).resolve()
-    for p in [here, *here.parents]:
-        if (p / "pyproject.toml").exists():
-            return p
-    return here
+def find_repo_root():
+    """Go up from the current folder until a folder with pyproject.toml is found."""
+    folder = os.path.abspath(os.getcwd())
+    while not os.path.exists(os.path.join(folder, "pyproject.toml")):
+        parent = os.path.dirname(folder)
+        if parent == folder:                      # reached the top of the drive
+            return os.path.abspath(os.getcwd())
+        folder = parent
+    return folder
 
 
 @dataclass
 class Paths:
-    root: Path = field(default_factory=find_repo_root)
-    polyu_subdir: str = "polyu"          # "polyu_fake" for the synthetic stand-in
+    root: str = field(default_factory=find_repo_root)
+    polyu_folder: str = "polyu"          # "polyu_fake" for the synthetic stand-in data
 
     @property
-    def polyu_raw(self) -> Path:
-        return self.root / "data" / "raw" / self.polyu_subdir
+    def polyu_raw(self):
+        return os.path.join(self.root, "data", "raw", self.polyu_folder)
 
     @property
-    def audit_decisions(self) -> Path:
-        return self.interim / f"audit_decisions_{self.polyu_subdir}.json"
+    def backy_raw(self):
+        return os.path.join(self.root, "data", "raw", "backy")
 
     @property
-    def backy_raw(self) -> Path:
-        return self.root / "data" / "raw" / "backy"
+    def interim(self):
+        return os.path.join(self.root, "data", "interim")
 
     @property
-    def interim(self) -> Path:
-        return self.root / "data" / "interim"
+    def processed(self):
+        return os.path.join(self.root, "data", "processed")
 
     @property
-    def processed(self) -> Path:
-        return self.root / "data" / "processed"
+    def models(self):
+        return os.path.join(self.root, "models")
 
     @property
-    def models(self) -> Path:
-        return self.root / "models"
+    def metrics(self):
+        return os.path.join(self.root, "reports", "metrics")
 
     @property
-    def reports(self) -> Path:
-        return self.root / "reports"
+    def figures(self):
+        return os.path.join(self.root, "reports", "figures")
 
-    def ensure(self) -> "Paths":
-        for p in (self.interim, self.processed, self.models,
-                  self.reports / "figures", self.reports / "metrics"):
-            p.mkdir(parents=True, exist_ok=True)
-        return self
+    @property
+    def audit_decisions(self):
+        return os.path.join(self.interim, f"audit_decisions_{self.polyu_folder}.json")
+
+    @property
+    def windows_file(self):
+        return os.path.join(self.processed, f"windows_{self.polyu_folder}.csv.gz")
+
+    @property
+    def mapping_file(self):
+        return os.path.join(self.models, f"angle_mapping_{self.polyu_folder}.json")
+
+    def make_folders(self):
+        for folder in (self.interim, self.processed, self.models, self.metrics, self.figures):
+            os.makedirs(folder, exist_ok=True)
 
 
 @dataclass
 class MarkerConfig:
-    # Marker axes: X right, Y up.  The paper's figure says Z forward, but the data says Z points
-    # BACKWARD: the 90-degree forward flexions give sagittal angles down to -90 with forward_sign=+1,
-    # and only forward_sign=-1 makes all 3 IMUs agree with the markers on both axes (audit 2026-12-06).
+    # Marker axes in the PolyU files: X right, Y up, Z BACKWARD. The paper's figure says Z
+    # forward, but with Z forward the 90 degree forward bends come out as -90, and only
+    # Z backward makes all 3 IMUs agree with the markers (audit 2026-12-06).
     right_axis: int = 0
     up_axis: int = 1
     forward_axis: int = 2
-    # Flip to -1 if notebook 01 shows forward bends giving negative sagittal angles (or right -> left).
     forward_sign: float = -1.0
     right_sign: float = 1.0
-    # Markers were placed ~5 cm apart on the strap (paper). Used only for QC.
-    spacing_ok_mm: tuple[float, float] = (35.0, 65.0)
+    # Markers are about 5 cm apart on the strap (paper). Only used as a quality check.
+    spacing_ok_mm: tuple = (35.0, 65.0)
 
 
 @dataclass
 class ImuConfig:
-    # The Backy device is ONE IMU at T4 (~11 cm below C7).  PolyU IMUs sit 11.5, 32 and 44 cm below C7 (paper);
-    # IMU 1 is at the device position, so the product model is trained on IMU 1.  2 and 3 are comparisons only.
+    # The device is ONE IMU at T4 (about 11 cm below C7). PolyU IMU 1 sits 11.5 cm below C7,
+    # so the product uses IMU 1. IMU 2 (32 cm) and IMU 3 (44 cm) are only for comparison.
     imu_id: int = 1
-    # Sensor axis that points roughly to the wearer's right, and its sign.  VERIFY in notebook 01
-    # (the audit correlates IMU tilt with marker tilt and tells you whether to flip).
-    right_axis: int = 0
-    right_sign: float = 1.0
-    # Per-IMU override {imu_id: (axis, sign)}, filled by notebook 01 (pipeline.imu_axis_search).
-    mount: dict = field(default_factory=dict)
-    gravity_lowpass_s: float = 0.5     # moving-average length used to estimate gravity
-    # How the upright reference is chosen on PolyU sessions:
-    #   "first_seconds"  mean gravity over the first `calibration_s` of the session - mimics the
-    #                    Backy "Calibrate" button; only valid if trials start upright (VERIFY).
-    #   "marker_upright" gravity over frames the markers call Upright - an upper bound that uses
-    #                    marker information, report it separately.
-    calibration: str = "first_seconds"
+    # Which sensor axis points to the wearer's right, and its sign, for each PolyU IMU:
+    # {imu_id: (axis, sign)}. Found from the data by notebook 01 (pipeline.imu_axis_search);
+    # these defaults are its result on the real files (2026-12-06).
+    polyu_mount: dict = field(default_factory=lambda: {1: (0, 1.0), 2: (0, 1.0), 3: (1, -1.0)})
+    # The same for the Backy device. Fixed by the hardware: VERIFY with the mounting photo.
+    device_right_axis: int = 0
+    device_right_sign: float = 1.0
+    gravity_lowpass_s: float = 0.5       # moving average length used to follow gravity
+    # Upright reference ("calibration") used on PolyU:
+    #   "subject_first_trial"  first calibration_s seconds of each subject's FIRST trial, used
+    #                          for all that subject's trials. Like pressing "Calibrate" once
+    #                          when putting the device on. This is the realistic, main method.
+    #   "marker_upright"       frames the markers call Upright, per trial. Uses the answer key,
+    #                          so it is only an upper bound to report next to the main result.
+    calibration: str = "subject_first_trial"
     calibration_s: float = 2.0
-
-    def mount_for(self, imu_id: int) -> tuple[int, float]:
-        axis, sign = self.mount.get(imu_id, self.mount.get(str(imu_id), (self.right_axis, self.right_sign)))
-        return int(axis), float(sign)
 
 
 @dataclass
 class LabelConfig:
-    lean_threshold_deg: float = 10.0       # pseudo-label threshold, NOT a clinical cut-off
-    baseline_lowest_percent: float = 10.0  # near-upright reference = lowest X% tilt frames
-    # Training target: "sagittal_class", "lateral_class", "posture_core" or "posture".
-    target: str = "posture_core"
+    lean_threshold_deg: float = 10.0       # leaning starts here (true-angle degrees), not a clinical cut-off
+    baseline_lowest_percent: float = 10.0  # subject's upright marker angle = the lowest 10 % tilt frames
 
 
 @dataclass
 class WindowConfig:
     window_s: float = 2.0
     hop_s: float = 0.5
-    min_fill_ratio: float = 0.8     # min fraction of expected samples present in a window
-    min_label_purity: float = 0.8   # drop ambiguous transition windows from training
+    min_fill_ratio: float = 0.8     # skip windows with less than 80 % of the expected rows
 
 
 @dataclass
 class MovementConfig:
-    # Window is "still" when gyro magnitude p90 and acc-magnitude std are both below these.
-    # Gyro in deg/s (checked on all PolyU files, fixed by the device contract).  Tune on Backy data.
+    # "still" when gyro p90 AND acceleration std are both below these. Gyro in deg/s
+    # (checked on all PolyU files, fixed by the device contract). Starting values.
     still_gyro_p90_dps: float = 8.0
     still_acc_std_g: float = 0.02
     active_gyro_p90_dps: float = 40.0
@@ -133,20 +134,22 @@ class MovementConfig:
 
 @dataclass
 class AlertConfig:
-    still_limit_s: float = 30 * 60        # alert after 30 min without meaningful movement
-    posture_limit_s: float = 60.0         # alert after 60 s continuously in a lean class
-    min_confidence: float = 0.6           # ignore low-confidence posture predictions
+    still_limit_s: float = 30 * 60        # alert after 30 min without real movement
+    posture_limit_s: float = 60.0         # alert after 60 s of continuous leaning
+    min_confidence: float = 0.6           # ignore windows too close to the lean threshold
     cooldown_s: float = 10 * 60           # minimum gap between two alerts of the same kind
-    response_window_s: float = 120.0      # user "responded" if they move/correct within this
-    # Personalisation bounds: the policy adapts the limits within these ranges.
-    still_limit_range_s: tuple[float, float] = (15 * 60, 60 * 60)
-    posture_limit_range_s: tuple[float, float] = (30.0, 300.0)
+    response_window_s: float = 120.0      # the user "responded" if they move / sit upright within this
+    # Personalisation: the policy changes each user's limits only inside these ranges.
+    still_limit_range_s: tuple = (15 * 60, 60 * 60)
+    posture_limit_range_s: tuple = (30.0, 300.0)
+    lean_threshold_range_deg: tuple = (5.0, 20.0)
+    threshold_step_deg: float = 1.0       # added to a user's threshold after an ignored posture alert
     demo_time_scale: float = 1.0          # e.g. 60 -> 30 min becomes 30 s for a live demo
 
 
 @dataclass
 class CVConfig:
-    n_splits: int = 5
+    n_splits: int = 5          # folds of subject-grouped cross-validation
     random_state: int = 42
     n_jobs: int = 4
 
@@ -163,23 +166,25 @@ class BackyConfig:
     cv: CVConfig = field(default_factory=CVConfig)
 
 
-def save_audit_decisions(cfg: BackyConfig, **extra) -> Path:
-    """Persist what notebook 01 verified so later notebooks use the same settings."""
+def save_audit_decisions(cfg, **extra):
+    """Save what notebook 01 found, so notebooks 02-05 use the same settings."""
     path = cfg.paths.audit_decisions
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"calibration": cfg.imu.calibration,
-               "mount": {str(k): list(v) for k, v in cfg.imu.mount.items()}, **extra}
-    path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    payload = {"polyu_mount": {str(k): list(v) for k, v in cfg.imu.polyu_mount.items()}}
+    payload.update(extra)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(payload, f, indent=2)
     return path
 
 
-def apply_audit_decisions(cfg: BackyConfig) -> dict:
-    """Load notebook 01 decisions into ``cfg`` (no-op with a warning if 01 was not run)."""
+def apply_audit_decisions(cfg):
+    """Load the notebook 01 results into cfg (prints a warning if 01 was not run yet)."""
     path = cfg.paths.audit_decisions
-    if not path.exists():
-        print(f"WARNING: {path.name} not found - run notebooks/01_data_audit.ipynb first; using defaults.")
+    if not os.path.exists(path):
+        print(f"WARNING: {os.path.basename(path)} not found, run notebooks/01_data_audit.ipynb first. Using defaults.")
         return {}
-    d = json.loads(path.read_text(encoding="utf-8"))
-    cfg.imu.calibration = d.get("calibration", cfg.imu.calibration)
-    cfg.imu.mount = {int(k): tuple(v) for k, v in d.get("mount", {}).items()}
-    return d
+    with open(path, encoding="utf-8") as f:
+        decisions = json.load(f)
+    if "polyu_mount" in decisions:
+        cfg.imu.polyu_mount = {int(k): tuple(v) for k, v in decisions["polyu_mount"].items()}
+    return decisions
