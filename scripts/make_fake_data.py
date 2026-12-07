@@ -1,21 +1,21 @@
-"""Write a small synthetic dataset with the exact PolyU raw layout.
+"""Write a small fake dataset with the exact PolyU file layout.
 
-    python scripts/make_fake_data.py            -> data/raw/polyu_fake/Subject N/Trial_k.csv
+    py scripts/make_fake_data.py        -> data/raw/polyu_fake/Subject N/Trial_k.csv
 
-Use it to run the notebooks end to end before the real data is in place.
-The numbers it produces say nothing about real performance.
+Use it to run the notebooks before the real data is in place (set USE_FAKE_DATA = True).
+The fake IMU sees 2/3 of the trunk angle, like the real IMU 1.
+The numbers it gives say nothing about real performance.
 """
-from __future__ import annotations
-
+import os
 import sys
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "src"))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
 
-from synthetic import write_fake_polyu  # noqa: E402
+from synthetic import write_fake_polyu
 
 if __name__ == "__main__":
-    out = ROOT / "data" / "raw" / "polyu_fake"
-    paths = write_fake_polyu(out, n_subjects=6, sessions_per_subject=2, duration_s=90, fs=50)
+    out = os.path.join(ROOT, "data", "raw", "polyu_fake")
+    paths = write_fake_polyu(out, n_subjects=6, sessions_per_subject=2, duration_s=90, fs=50, imu_gain=2 / 3)
     print(f"wrote {len(paths)} files under {out}")
