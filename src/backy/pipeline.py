@@ -24,7 +24,7 @@ LABEL_COLS = ("sagittal_class", "lateral_class", "posture_core", "posture_fine")
 
 def load_polyu(cfg: BackyConfig, verbose: bool = True):
     root = cfg.paths.polyu_raw
-    if not root.exists() or not polyu.discover_files(root):
+    if not polyu.find_csv_files(root):
         raise FileNotFoundError(f"No PolyU files under {root}. See data/README.md.")
     return polyu.load_all(root, verbose=verbose)
 
@@ -164,7 +164,7 @@ def session_windows(df: pd.DataFrame, imu_id: int, cfg: BackyConfig, raw: bool =
         targets.append(rec)
     w = pd.concat([w, pd.DataFrame(targets)], axis=1)
     w.insert(0, "imu_id", imu_id)
-    for c in reversed(polyu.META_COLS):
+    for c in ("source_file", "session_id", "subject_id"):
         w.insert(0, c, df[c].iloc[0])
     return w
 
