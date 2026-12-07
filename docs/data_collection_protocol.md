@@ -1,8 +1,8 @@
 # Backy test-data protocol
 
-**The models are trained on PolyU only. Recordings from the Backy device are a held-out TEST set.** They show whether the PolyU model works on our hardware, at our mounting position, in our use case. Nothing recorded here is used to fit or tune the model.
+**Everything is fitted on PolyU only. Recordings from the Backy device are a held-out TEST set.** They show whether the PolyU method works on our hardware, at our mounting position, in our use case. Nothing recorded here is used to fit or tune anything: not the angle line, not the threshold, not the movement rules.
 
-> If device data is used to choose thresholds or models, it stops being a test. Change settings only on PolyU (notebooks 01–03). Then run the test once and report the result as it is.
+> If device data is used to choose thresholds or models, it stops being a test. Change settings only on PolyU (notebooks 01 to 04). Then run the test once and report the result as it is.
 
 ## Participants and consent
 
@@ -22,7 +22,7 @@ The app shows each instruction and logs its start and end timestamps. Those time
 
 | Step | Duration | Expected label |
 |---|---|---|
-| Calibrate: sit upright, look ahead | 5 s | `calibration` |
+| Calibrate: sit upright, look ahead (the app sends 3 s of it) | 5 s | `calibration` |
 | Sit upright, typing | 1 min | `Upright` |
 | Lean forward toward the desk | 45 s | `Forward` |
 | Recline against the chair back | 45 s | `Backward` |
@@ -34,7 +34,7 @@ The app shows each instruction and logs its start and end timestamps. Those time
 | Stand up, walk, sit down | 1 min | movement `active` |
 | Repeat the sitting posture block in a random order | 4 min | as above |
 
-The standing block is the same task PolyU was recorded on. If the model works standing but not sitting, the problem is the domain shift, not the hardware.
+The standing block is the same task PolyU was recorded on. If the method works standing but not sitting, the problem is the change of task (standing vs sitting), not the hardware.
 
 ## Session B: free use (20–40 min, optional)
 
@@ -48,9 +48,9 @@ The participant studies or works normally. The app logs every alert, a "how are 
 
 ## What we report (notebook 05, test section)
 
-- Accuracy, macro-F1, recall per class and confusion matrix:
-  - for the PolyU-trained model and for the physics baseline;
+- Accuracy, macro-F1 and confusion matrix of the labels:
+  - for the main method (IMU angle + PolyU line + threshold), and for an ML model only if the team chose one in notebook 03;
   - separately for standing and sitting.
-- Tilt agreement: the IMU angle against the expected direction of each step.
+- Angle check: the estimated angles against the expected direction of each step (no markers here, so no MAE in degrees).
 - Alert replay on Session B: alerts per hour, and how many fall in real still or leaning periods.
 - Device quality table for each session.
