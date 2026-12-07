@@ -1,22 +1,19 @@
-"""Unit + end-to-end tests on synthetic data.  Run:  pytest -q"""
-from __future__ import annotations
-
+"""Unit and end-to-end tests on fake data (no real data needed). Run:  py -m pytest -q"""
+import os
 import sys
-from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from synthetic import TO_MARKERS, TO_SENSOR, rotation, write_fake_polyu  # noqa: E402
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # to import synthetic.py
+from synthetic import TO_MARKERS, TO_SENSOR, rotation, write_fake_polyu
 
-from backy.alerts.policy import AlertPolicy, UserProfile  # noqa: E402
-from backy.config import AlertConfig, BackyConfig, Paths  # noqa: E402
-from backy.labels.posture import posture_labels  # noqa: E402
-from backy.processing.markers import spine_angles  # noqa: E402
-from backy.processing.orientation import CalibrationFrame, lowpass, tilt_angles  # noqa: E402
-from backy.processing.windows import window_bounds  # noqa: E402
-
+from backy.alerts.policy import AlertPolicy, UserProfile
+from backy.config import AlertConfig, BackyConfig, Paths
+from backy.labels.posture import posture_labels
+from backy.processing.markers import spine_angles
+from backy.processing.orientation import CalibrationFrame, lowpass, tilt_angles
+from backy.processing.windows import window_bounds
 
 def test_marker_angles_recover_known_lean():
     local = np.stack([np.zeros(10), np.arange(10) * 50.0, np.zeros(10)], axis=1)
@@ -42,7 +39,7 @@ def test_marker_nan_frame_is_invalid():
 def test_imu_tilt_matches_body_lean_and_is_mount_invariant():
     upright = TO_SENSOR @ np.array([0, 1.0, 0])
     # mount the sensor rotated arbitrarily on the body: sensor = M @ body
-    m = rotation(37, -12)[[0, 1, 2]]
+    m = rotation(37, -12)
     for sag, lat in [(20, 0), (-15, 0), (0, 18), (0, -10)]:
         acc_body = TO_SENSOR @ rotation(sag, lat).T @ np.array([0, 1.0, 0])
         frame = CalibrationFrame.from_reference(m @ upright, right_axis=0)
@@ -180,7 +177,6 @@ def test_imu_axis_search_finds_mount(tmp_path):
     sessions = pipeline.add_marker_angles(sessions, cfg)
     best = pipeline.imu_axis_search(sessions, 1, cfg).index[0]
     assert best == (0, 1.0), best
-
 
 
 def _fake_device_csv(path, fs=100.0, duration_s=30.0):
