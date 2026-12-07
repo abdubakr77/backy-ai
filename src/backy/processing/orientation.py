@@ -1,103 +1,77 @@
-"""Single-IMU tilt relative to a per-user calibration.
+"""Trunk tilt from one IMU, measured from the user's own upright pose.
 
-This is the piece that makes a model trained on PolyU transferable to Backy:
-raw sensor axes depend on how the device is mounted, but *the change of the gravity
-direction from the user's own upright calibration* does not.
+Idea: when the body is still, the accelerometer only feels gravity, so it points to
+"world up". If we remember that direction while the user stands (or sits) upright,
+the angle between "up now" and "up at calibration" is how much the trunk leans.
 
-Pipeline (works offline on arrays and online sample-by-sample):
+1. lowpass()          smooth the accelerometer so it follows gravity, not quick shakes
+2. CalibrationFrame   the user's body axes (up, right, forward), saved at calibration
+3. tilt_angles()      sagittal angle (+ forward) and lateral angle (+ right), in degrees
 
-1. ``lowpass``            trailing moving average of the accelerometer -> gravity estimate
-2. ``CalibrationFrame``   built from the gravity vector recorded while the user sits/stands
-                          upright for a few seconds (app "Calibrate" button)
-3. ``tilt_angles``        sagittal (+forward) and lateral (+right) angle in degrees
-
-Units: the accelerometer may be in g or m/s^2 - only its direction is used.
+Only the direction of the accelerometer is used, so its unit does not matter here.
 """
-from __future__ import annotations
-
-from dataclasses import dataclass
-
 import numpy as np
+import pandas as pd
 
 
-def to_dps(gyr: np.ndarray, units: str) -> np.ndarray:
-    if units == "deg/s":
-        return gyr
-    if units == "rad/s":
-        return np.degrees(gyr)
-    raise ValueError(f"unknown gyro units {units!r}")
+def sampling_rate(t_s):
+    """Samples per second, from the median time step."""
+    steps = np.diff(np.asarray(t_s, dtype=float))
+    return float(1.0 / np.median(steps[steps > 0]))
 
 
-def sampling_rate(t_s: np.ndarray) -> float:
-    dt = np.diff(np.asarray(t_s, dtype=float))
-    dt = dt[dt > 0]
-    return float(1.0 / np.median(dt)) if len(dt) else float("nan")
+def lowpass(acc, n_samples):
+    """Moving average over the last n_samples rows (only past rows, so it also works live).
+
+    Missing values are skipped.
+    """
+    table = pd.DataFrame(np.asarray(acc, dtype=float))
+    return table.rolling(window=max(int(n_samples), 1), min_periods=1).mean().to_numpy()
 
 
-def lowpass(x: np.ndarray, n_samples: int) -> np.ndarray:
-    """Causal (trailing) moving average along axis 0, NaN-aware.  Same result offline/online."""
-    x = np.asarray(x, dtype=float)
-    n_samples = max(int(n_samples), 1)
-    finite = np.isfinite(x)
-    filled = np.where(finite, x, 0.0)
-    csum = np.cumsum(filled, axis=0)
-    ccnt = np.cumsum(finite, axis=0)
-    pad = np.zeros((n_samples,) + x.shape[1:])
-    csum = np.concatenate([pad, csum])
-    ccnt = np.concatenate([pad, ccnt])
-    s = csum[n_samples:] - csum[:-n_samples]
-    c = ccnt[n_samples:] - ccnt[:-n_samples]
-    with np.errstate(invalid="ignore", divide="ignore"):
-        return np.where(c > 0, s / np.maximum(c, 1), np.nan)
+def unit_vectors(v):
+    """Scale every vector (row) to length 1."""
+    return v / np.linalg.norm(v, axis=-1, keepdims=True)
 
 
-def _unit(v: np.ndarray) -> np.ndarray:
-    norm = np.linalg.norm(v, axis=-1, keepdims=True)
-    with np.errstate(invalid="ignore", divide="ignore"):
-        return v / norm
-
-
-@dataclass(frozen=True)
 class CalibrationFrame:
-    """Body axes expressed in sensor coordinates, fixed at calibration time."""
-    e_up: np.ndarray
-    e_right: np.ndarray
-    e_fwd: np.ndarray
+    """The user's body axes, written in sensor coordinates, fixed at calibration time."""
+
+    def __init__(self, e_up, e_right, e_fwd):
+        self.e_up = np.asarray(e_up, dtype=float)
+        self.e_right = np.asarray(e_right, dtype=float)
+        self.e_fwd = np.asarray(e_fwd, dtype=float)
 
     @classmethod
-    def from_reference(cls, g_ref: np.ndarray, right_axis: int = 0, right_sign: float = 1.0) -> "CalibrationFrame":
-        """g_ref: mean accelerometer vector (sensor frame) while upright.
+    def from_reference(cls, g_ref, right_axis=0, right_sign=1.0):
+        """g_ref: mean accelerometer reading while the user is upright.
 
-        At rest the accelerometer reads +1 g along *world up*, so e_up = g_ref/|g_ref|.
-        e_right = the sensor axis that points to the wearer's right, made orthogonal to e_up.
-        e_fwd = e_up x e_right (right-handed sensor frame).
+        e_up    = direction of g_ref (gravity at rest points to world up)
+        e_right = the sensor axis that points to the wearer's right, made perpendicular to e_up
+        e_fwd   = e_up x e_right
         """
-        e_up = _unit(np.asarray(g_ref, dtype=float))
+        e_up = unit_vectors(np.asarray(g_ref, dtype=float))
         axis = np.zeros(3)
         axis[right_axis] = right_sign
-        r = axis - axis.dot(e_up) * e_up
-        if np.linalg.norm(r) < 0.3:
+        right = axis - np.dot(axis, e_up) * e_up
+        if np.linalg.norm(right) < 0.3:
             raise ValueError("right_axis is almost parallel to gravity: pick another sensor axis")
-        e_right = _unit(r)
+        e_right = unit_vectors(right)
         e_fwd = np.cross(e_up, e_right)
-        return cls(e_up=e_up, e_right=e_right, e_fwd=e_fwd)
+        return cls(e_up, e_right, e_fwd)
 
-    def to_dict(self) -> dict:
-        return {k: getattr(self, k).tolist() for k in ("e_up", "e_right", "e_fwd")}
-
-    @classmethod
-    def from_dict(cls, d: dict) -> "CalibrationFrame":
-        return cls(**{k: np.asarray(v, dtype=float) for k, v in d.items()})
+    def to_dict(self):
+        return {"e_up": self.e_up.tolist(), "e_right": self.e_right.tolist(), "e_fwd": self.e_fwd.tolist()}
 
 
-def tilt_angles(acc_lp: np.ndarray, frame: CalibrationFrame) -> tuple[np.ndarray, np.ndarray]:
-    """Sagittal (+forward) and lateral (+right) tilt in degrees relative to the calibration.
+def tilt_angles(acc_lowpass, frame):
+    """Sagittal (+ forward) and lateral (+ right) tilt in degrees.
 
-    If the body leans forward by theta, world-up seen from the body tilts *backward*:
-    u . e_fwd = -sin(theta), u . e_up = cos(theta).  Same logic for lateral.
+    When the body leans forward by an angle a, "world up" seen from the body leans
+    BACKWARD by a: up . e_fwd = -sin(a) and up . e_up = cos(a). Same for left/right.
     """
-    u = _unit(np.atleast_2d(acc_lp))
-    up = u @ frame.e_up
-    sagittal = np.degrees(np.arctan2(-(u @ frame.e_fwd), up))
-    lateral = np.degrees(np.arctan2(-(u @ frame.e_right), up))
+    up = unit_vectors(np.atleast_2d(acc_lowpass))
+    up_part = up @ frame.e_up
+    sagittal = np.degrees(np.arctan2(-(up @ frame.e_fwd), up_part))
+    lateral = np.degrees(np.arctan2(-(up @ frame.e_right), up_part))
     return sagittal, lateral

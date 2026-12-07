@@ -23,7 +23,7 @@ from backy.features.imu import sample_signals, slice_features
 from backy.labels.movement import movement_state
 from backy.labels.posture import posture_labels
 from backy.models.bundle import ModelBundle
-from backy.processing.orientation import CalibrationFrame, sampling_rate, to_dps
+from backy.processing.orientation import CalibrationFrame, sampling_rate
 
 
 class StreamingEngine:
@@ -69,10 +69,10 @@ class StreamingEngine:
         """Calibrate from standard-format rows (any source) using this engine's IMU."""
         return self.calibrate(df[imu_cols(self.imu_id, "acc")].to_numpy(float))
 
-    def push_frame(self, df: pd.DataFrame, gyro_units: str = "deg/s") -> list[dict]:
+    def push_frame(self, df: pd.DataFrame) -> list[dict]:
         """Push standard-format rows (t_s + imu{k}_acc_*/imu{k}_gyr_*); other IMUs are ignored."""
         return self.push(df["t_s"].to_numpy(float), df[imu_cols(self.imu_id, "acc")].to_numpy(float),
-                         to_dps(df[imu_cols(self.imu_id, "gyr")].to_numpy(float), gyro_units))
+                         df[imu_cols(self.imu_id, "gyr")].to_numpy(float))
 
     def push(self, t_s: np.ndarray, acc: np.ndarray, gyr_dps: np.ndarray) -> list[dict]:
         if self.frame is None:

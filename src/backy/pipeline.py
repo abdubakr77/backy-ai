@@ -17,7 +17,7 @@ from backy.data import polyu
 from backy.features.imu import sample_signals, window_features
 from backy.labels.posture import majority, posture_labels, reference_offsets
 from backy.processing.markers import spine_geometry
-from backy.processing.orientation import CalibrationFrame, lowpass, sampling_rate, tilt_angles, to_dps
+from backy.processing.orientation import CalibrationFrame, lowpass, sampling_rate, tilt_angles
 
 LABEL_COLS = ("sagittal_class", "lateral_class", "posture_core", "posture_fine")
 
@@ -146,7 +146,7 @@ def session_windows(df: pd.DataFrame, imu_id: int, cfg: BackyConfig, raw: bool =
     fs = sampling_rate(t)
     sig = sample_signals(
         t, df[polyu.imu_cols(imu_id, "acc")].to_numpy(float),
-        to_dps(df[polyu.imu_cols(imu_id, "gyr")].to_numpy(float), cfg.imu.gyro_units),
+        df[polyu.imu_cols(imu_id, "gyr")].to_numpy(float),
         frame, g_scale=float(np.linalg.norm(g_ref)),
         lowpass_n=max(1, round(cfg.imu.gravity_lowpass_s * fs)),
     )

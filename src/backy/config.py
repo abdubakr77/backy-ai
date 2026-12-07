@@ -92,8 +92,6 @@ class ImuConfig:
     right_sign: float = 1.0
     # Per-IMU override {imu_id: (axis, sign)}, filled by notebook 01 (pipeline.imu_axis_search).
     mount: dict = field(default_factory=dict)
-    # Units are not documented in the CSV header.  VERIFY: magnitude at rest ~1 -> g, ~9.81 -> m/s^2.
-    gyro_units: str = "deg/s"          # "deg/s" or "rad/s"
     gravity_lowpass_s: float = 0.5     # moving-average length used to estimate gravity
     # How the upright reference is chosen on PolyU sessions:
     #   "first_seconds"  mean gravity over the first `calibration_s` of the session - mimics the
@@ -128,7 +126,7 @@ class WindowConfig:
 @dataclass
 class MovementConfig:
     # Window is "still" when gyro magnitude p90 and acc-magnitude std are both below these.
-    # Units follow ImuConfig.gyro_units after conversion to deg/s.  Tune on Backy data.
+    # Gyro in deg/s (checked on all PolyU files, fixed by the device contract).  Tune on Backy data.
     still_gyro_p90_dps: float = 8.0
     still_acc_std_g: float = 0.02
     active_gyro_p90_dps: float = 40.0
@@ -170,7 +168,7 @@ def save_audit_decisions(cfg: BackyConfig, **extra) -> Path:
     """Persist what notebook 01 verified so later notebooks use the same settings."""
     path = cfg.paths.audit_decisions
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"gyro_units": cfg.imu.gyro_units, "calibration": cfg.imu.calibration,
+    payload = {"calibration": cfg.imu.calibration,
                "mount": {str(k): list(v) for k, v in cfg.imu.mount.items()}, **extra}
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return path
@@ -183,7 +181,6 @@ def apply_audit_decisions(cfg: BackyConfig) -> dict:
         print(f"WARNING: {path.name} not found - run notebooks/01_data_audit.ipynb first; using defaults.")
         return {}
     d = json.loads(path.read_text(encoding="utf-8"))
-    cfg.imu.gyro_units = d.get("gyro_units", cfg.imu.gyro_units)
     cfg.imu.calibration = d.get("calibration", cfg.imu.calibration)
     cfg.imu.mount = {int(k): tuple(v) for k, v in d.get("mount", {}).items()}
     return d
