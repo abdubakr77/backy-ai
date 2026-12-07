@@ -1,1 +1,1 @@
-"""Model zoo, subject-grouped evaluation and model bundles."""
+"""Main method (angle mapping), ML comparison models and subject-grouped evaluation."""

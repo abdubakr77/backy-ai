@@ -158,7 +158,7 @@ def test_end_to_end_pipeline_and_engine(tmp_path):
     a = df[imu_cols(1, "acc")].to_numpy()
     g = df[imu_cols(1, "gyr")].to_numpy()
     t = df["t_s"].to_numpy()
-    eng = StreamingEngine(None, cfg, fs_hz=50.0)
+    eng = StreamingEngine(cfg)
     eng.calibrate(a[t < cfg.imu.calibration_s])
     results = []
     for i in range(0, len(t), 25):                      # 0.5 s BLE packets
@@ -225,7 +225,7 @@ def test_engine_on_device_rows_any_rate(tmp_path):
     for fs in (60.0, 100.0):
         dev = _fake_device_csv(tmp_path / f"P01/s_{int(fs)}.csv", fs=fs, duration_s=40.0)
         d = load_device_session(tmp_path / f"P01/s_{int(fs)}.csv")
-        eng = StreamingEngine(None, BackyConfig())                   # fs estimated from timestamps
+        eng = StreamingEngine(BackyConfig())                         # fs estimated from timestamps
         assert eng.imu_id == 1
         eng.calibrate_frame(d[d["t_s"] < 2.0])
         res = []
@@ -295,3 +295,27 @@ def test_mapping_learns_partial_imu_angle_end_to_end(tmp_path):
     error_raw = np.mean(np.abs(windows["sag_mean"] - windows["true_sagittal_deg"]))
     error_mapped = np.mean(np.abs(sag - windows["true_sagittal_deg"]))
     assert error_mapped < 0.6 * error_raw, (error_raw, error_mapped)
+
+
+def test_engine_uses_mapping_and_personal_threshold(tmp_path):
+    from backy.data.backy_device import load_device_session
+    from backy.inference.engine import StreamingEngine
+    _fake_device_csv(tmp_path / "P01" / "s1.csv", fs=100.0, duration_s=40.0)
+    d = load_device_session(tmp_path / "P01" / "s1.csv")
+    mapping = {"sagittal": {"a": 1.5, "b": 0.0}, "lateral": {"a": 1.5, "b": 0.0}}
+    runs = {}
+    for name, m, thr in (("plain", None, 10.0), ("mapped", mapping, 10.0), ("strict", None, 18.0)):
+        eng = StreamingEngine(BackyConfig(), mapping=m, profile=UserProfile(lean_threshold_deg=thr))
+        eng.calibrate_frame(d[d["t_s"] < 2.0])
+        runs[name] = eng.push_frame(d)
+    plain = np.array([r["posture"]["sagittal_deg"] for r in runs["plain"]])
+    mapped = np.array([r["posture"]["sagittal_deg"] for r in runs["mapped"]])
+    big = np.abs(plain) > 5
+    assert np.allclose(mapped[big] / plain[big], 1.5, atol=0.02)
+    assert runs["mapped"][0]["method"] == "imu_tilt_mapping" and runs["plain"][0]["method"] == "imu_tilt"
+    labels = {r["posture"]["label"] for r in runs["plain"]}
+    assert "Forward + Right" in labels                        # combined label from the 20/15 deg hold
+    def leaning(run):
+        return sum(r["posture"]["label"] != "Upright" for r in run)
+    assert leaning(runs["strict"]) < leaning(runs["plain"])   # a higher personal threshold leans less often
+    assert runs["strict"][0]["posture"]["threshold_deg"] == 18.0

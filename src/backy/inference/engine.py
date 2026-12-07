@@ -1,20 +1,23 @@
-"""Streaming inference: raw IMU samples in, app-ready JSON results out.
+"""Streaming engine: raw IMU rows in, one app-ready result every 0.5 s out.
 
-Used identically by the notebooks (replaying a recorded session), the FastAPI demo
-server, and later by an on-phone port.  Output schema: ``docs/api_contract.md``.
+The same code runs offline (notebook 05 replays a recorded trial) and live (the demo
+server). Output format: docs/api_contract.md.
 
-    engine = StreamingEngine(bundle)          # bundle=None -> physics baseline
-    engine.calibrate_frame(upright_rows)      # ~3 s of device rows while the user sits upright
-    for result in engine.push_frame(rows):    # rows = standard frame (backy_device.payload_to_frame)
+    engine = StreamingEngine(cfg, mapping)       # mapping = the 4 numbers from notebook 03
+    engine.calibrate_frame(upright_rows)         # about 3 s while the user sits upright
+    for result in engine.push_frame(rows):       # rows from backy_device.payload_to_frame
         send_to_app(result)
 
-The Backy device is one IMU at T4 (~11 cm below C7); its 7 columns are mapped to the standard names of PolyU
-IMU 1 (backy_device.DEVICE_IMU_ID), the position the product model is trained on.
-"""
-from __future__ import annotations
+What happens for every window (2 s, every 0.5 s):
+  1. tilt from the 6 IMU columns, relative to the calibration (processing/orientation.py)
+  2. IMU angles -> true degrees with the straight lines (models/angle_mapping.py)
+  3. threshold rule with THIS user's threshold -> "Forward + Left" etc. (labels/posture.py)
+  4. movement state from gyro and shaking (labels/movement.py)
+  5. alert decision + personalisation (alerts/policy.py)
 
+The device columns use the names of PolyU IMU 1 (data/backy_device.py), so imu_id is 1.
+"""
 import numpy as np
-import pandas as pd
 
 from backy.alerts.policy import AlertPolicy, UserProfile
 from backy.config import BackyConfig
@@ -22,108 +25,104 @@ from backy.data.polyu import imu_cols
 from backy.features.imu import sample_signals, window_features
 from backy.labels.movement import movement_state
 from backy.labels.posture import posture_labels
-from backy.models.bundle import ModelBundle
+from backy.models.angle_mapping import IDENTITY, map_angles
 from backy.processing.orientation import CalibrationFrame, sampling_rate
 
 
+def label_confidence(sagittal_deg, lateral_deg, threshold):
+    """0.5 when an angle sits right on the threshold, close to 1 when both are far from it."""
+    margin = min(abs(abs(sagittal_deg) - threshold), abs(abs(lateral_deg) - threshold))
+    return float(1 / (1 + np.exp(-margin / 2.0)))
+
+
 class StreamingEngine:
-    def __init__(self, bundle: ModelBundle | None = None, cfg: BackyConfig | None = None,
-                 profile: UserProfile | None = None, fs_hz: float | None = None, imu_id: int | None = None,
-                 mount: tuple | None = None):
+    def __init__(self, cfg=None, mapping=None, profile=None, imu_id=1, mount=None):
         self.cfg = cfg or BackyConfig()
-        self.bundle = bundle
-        self.window_s = bundle.window_s if bundle else self.cfg.windows.window_s
-        self.hop_s = bundle.hop_s if bundle else self.cfg.windows.hop_s
-        self.threshold = bundle.lean_threshold_deg if bundle else self.cfg.labels.lean_threshold_deg
-        self.fs_hz = fs_hz                    # None -> estimated from the incoming timestamps
-        if imu_id is None:
-            imu_id = int(bundle.cv_metrics.get("imu_id", 1)) if bundle else 1
+        self.mapping = mapping or IDENTITY
+        self.method = "imu_tilt_mapping" if mapping else "imu_tilt"
         self.imu_id = imu_id
         # Backy device: the hardware mount. PolyU replay: pass cfg.imu.polyu_mount[imu_id].
         self.mount = mount or (self.cfg.imu.device_right_axis, self.cfg.imu.device_right_sign)
+        profile = profile or UserProfile(lean_threshold_deg=self.cfg.labels.lean_threshold_deg)
         self.policy = AlertPolicy(self.cfg.alerts, profile)
-        self.frame: CalibrationFrame | None = None
-        self.g_scale = 1.0
-        self._t = np.empty(0)
-        self._acc = np.empty((0, 3))
-        self._gyr = np.empty((0, 3))
-        self._next_emit: float | None = None
+        self.window_s = self.cfg.windows.window_s
+        self.hop_s = self.cfg.windows.hop_s
+        self.frame = None
+        self.t = np.empty(0)
+        self.acc = np.empty((0, 3))
+        self.gyr = np.empty((0, 3))
+        self.next_emit = None
 
-    @property
-    def model_name(self) -> str:
-        if self.bundle is None:
-            return "physics_threshold"
-        return type(self.bundle.model[-1]).__name__ if hasattr(self.bundle.model, "steps") else type(self.bundle.model).__name__
-
-    def calibrate(self, acc_upright: np.ndarray) -> dict:
+    def calibrate(self, acc_upright):
+        """acc_upright: accelerometer rows (g) while the user sits upright for about 3 s."""
         acc_upright = np.asarray(acc_upright, dtype=float)
         g_ref = np.nanmean(acc_upright, axis=0)
-        self.frame = CalibrationFrame.from_reference(g_ref, *self.mount)
-        self.g_scale = float(np.linalg.norm(g_ref))
-        # posture during calibration should be steady; report it so the app can ask to retry
-        spread = float(np.nanstd(np.linalg.norm(acc_upright, axis=1)) / self.g_scale)
-        return {"calibrated": True, "frame": self.frame.to_dict(), "steadiness_std_g": round(spread, 4),
-                "ok": spread < 0.05}
+        axis, sign = self.mount
+        self.frame = CalibrationFrame.from_reference(g_ref, axis, sign)
+        # the user should be still during calibration; the app can ask to retry if not
+        steadiness = float(np.nanstd(np.linalg.norm(acc_upright, axis=1)))
+        return {"calibrated": True, "frame": self.frame.to_dict(),
+                "steadiness_std_g": round(steadiness, 4), "ok": steadiness < 0.05}
 
-    def calibrate_frame(self, df: pd.DataFrame) -> dict:
-        """Calibrate from standard-format rows (any source) using this engine's IMU."""
+    def calibrate_frame(self, df):
         return self.calibrate(df[imu_cols(self.imu_id, "acc")].to_numpy(float))
 
-    def push_frame(self, df: pd.DataFrame) -> list[dict]:
-        """Push standard-format rows (t_s + imu{k}_acc_*/imu{k}_gyr_*); other IMUs are ignored."""
-        return self.push(df["t_s"].to_numpy(float), df[imu_cols(self.imu_id, "acc")].to_numpy(float),
+    def push_frame(self, df):
+        """Push rows of a table with t_s and imu{k}_acc_* / imu{k}_gyr_* columns."""
+        return self.push(df["t_s"].to_numpy(float),
+                         df[imu_cols(self.imu_id, "acc")].to_numpy(float),
                          df[imu_cols(self.imu_id, "gyr")].to_numpy(float))
 
-    def push(self, t_s: np.ndarray, acc: np.ndarray, gyr_dps: np.ndarray) -> list[dict]:
+    def push(self, t_s, acc, gyr):
+        """Add new rows (time s, acc g, gyro deg/s). Returns the results of the windows now complete."""
         if self.frame is None:
             raise RuntimeError("call calibrate() first")
-        self._t = np.concatenate([self._t, np.asarray(t_s, float)])
-        self._acc = np.vstack([self._acc, np.asarray(acc, float)])
-        self._gyr = np.vstack([self._gyr, np.asarray(gyr_dps, float)])
-        if self._next_emit is None and len(self._t):
-            self._next_emit = self._t[0] + self.window_s
+        self.t = np.concatenate([self.t, np.asarray(t_s, dtype=float)])
+        self.acc = np.vstack([self.acc, np.asarray(acc, dtype=float)])
+        self.gyr = np.vstack([self.gyr, np.asarray(gyr, dtype=float)])
+        if self.next_emit is None:
+            self.next_emit = self.t[0] + self.window_s
 
         results = []
-        while self._next_emit is not None and len(self._t) and self._t[-1] >= self._next_emit:
-            results.append(self._emit(self._next_emit))
-            self._next_emit += self.hop_s
-        # keep only what the next windows + low-pass history need
-        keep_from = self._next_emit - self.window_s - self.cfg.imu.gravity_lowpass_s - 1.0
-        k = np.searchsorted(self._t, keep_from)
-        self._t, self._acc, self._gyr = self._t[k:], self._acc[k:], self._gyr[k:]
+        while self.t[-1] >= self.next_emit:
+            results.append(self.emit(self.next_emit))
+            self.next_emit += self.hop_s
+
+        # keep only the rows the next windows (and the gravity average) still need
+        keep_from = self.next_emit - self.window_s - self.cfg.imu.gravity_lowpass_s - 1.0
+        k = np.searchsorted(self.t, keep_from)
+        self.t, self.acc, self.gyr = self.t[k:], self.acc[k:], self.gyr[k:]
         return results
 
-    def _emit(self, t_end: float) -> dict:
-        fs = self.fs_hz or sampling_rate(self._t)
-        fs = fs if np.isfinite(fs) else 50.0
-        lp_n = max(1, round(self.cfg.imu.gravity_lowpass_s * fs))
-        sig = sample_signals(self._t, self._acc, self._gyr, self.frame, lp_n)
-        i0 = int(np.searchsorted(self._t, t_end - self.window_s, side="left"))
-        i1 = int(np.searchsorted(self._t, t_end, side="left"))
+    def emit(self, t_end):
+        lowpass_n = max(1, round(self.cfg.imu.gravity_lowpass_s * sampling_rate(self.t)))
+        sig = sample_signals(self.t, self.acc, self.gyr, self.frame, lowpass_n)
+        i0 = int(np.searchsorted(self.t, t_end - self.window_s, side="left"))
+        i1 = int(np.searchsorted(self.t, t_end, side="left"))
         if i1 - i0 < 3:
             return {"t": round(t_end, 2), "status": "insufficient_samples"}
-        feats = window_features(sig, i0, i1)
+        f = window_features(sig, i0, i1)
 
-        if self.bundle is None:
-            label = posture_labels([feats["sag_mean"]], [feats["lat_mean"]], self.threshold)["posture_core"][0]
-            margin = max(abs(feats["sag_mean"]), abs(feats["lat_mean"])) - self.threshold
-            confidence = float(1 / (1 + np.exp(-abs(margin) / 2.0)))   # far from the threshold -> confident
-        else:
-            x = pd.DataFrame([[feats[c] for c in self.bundle.features]], columns=self.bundle.features)
-            proba = self.bundle.model.predict_proba(x)[0]
-            j = int(np.argmax(proba))
-            label, confidence = str(self.bundle.model.classes_[j]), float(proba[j])
-            if label == "Neutral":          # single-axis targets (sagittal_class / lateral_class)
-                label = "Upright"
+        sag, lat = map_angles([f["sag_mean"]], [f["lat_mean"]], self.mapping)
+        sag, lat = float(sag[0]), float(lat[0])
+        threshold = self.policy.lean_threshold()
+        labels = posture_labels([sag], [lat], threshold).iloc[0]
+        confidence = label_confidence(sag, lat, threshold) if labels["posture"] is not None else 0.0
 
-        movement = str(movement_state([feats["gyr_mag_p90"]], [feats["acc_mag_std"]], self.cfg.movement)[0])
-        decision = self.policy.update(t_end, label, confidence, movement)
+        movement = str(movement_state([f["gyr_mag_p90"]], [f["acc_mag_std"]], self.cfg.movement)[0])
+        decision = self.policy.update(t_end, labels["posture"], confidence, movement)
         return {
             "t": round(t_end, 2),
-            "posture": {"label": label, "confidence": round(confidence, 3),
-                        "sagittal_deg": round(float(feats["sag_mean"]), 1),
-                        "lateral_deg": round(float(feats["lat_mean"]), 1)},
+            "posture": {"label": labels["posture"],
+                        "sagittal": labels["sagittal_class"],
+                        "lateral": labels["lateral_class"],
+                        "sagittal_deg": round(sag, 1),
+                        "lateral_deg": round(lat, 1),
+                        "threshold_deg": round(threshold, 1),
+                        "confidence": round(confidence, 3)},
             "movement": movement,
-            **decision,
-            "model": self.model_name,
+            "static_duration_s": decision["static_duration_s"],
+            "posture_duration_s": decision["posture_duration_s"],
+            "alert": decision["alert"],
+            "method": self.method,
         }
