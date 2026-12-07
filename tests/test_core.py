@@ -241,3 +241,21 @@ def test_subject_first_trial_calibration(tmp_path):
 
     check = pipeline.check_first_trials(sessions, cfg)
     assert check["starts_upright"].all() and len(check) == 2
+
+
+def test_angle_mapping_recovers_a_known_line(tmp_path):
+    from backy.models.angle_mapping import fit_mapping, load_mapping, map_angles, save_mapping
+    rng = np.random.default_rng(1)
+    true_sag = rng.uniform(-30, 90, 500)
+    true_lat = rng.uniform(-40, 40, 500)
+    windows = pd.DataFrame({"true_sagittal_deg": true_sag, "true_lateral_deg": true_lat,
+                            "sag_mean": (true_sag - 2.0) / 1.5 + rng.normal(0, 0.5, 500),   # IMU sees 2/3
+                            "lat_mean": true_lat / 1.3 + rng.normal(0, 0.5, 500)})
+    windows.loc[3, "sag_mean"] = np.nan                                                 # missing value is skipped
+    m = fit_mapping(windows)
+    assert abs(m["sagittal"]["a"] - 1.5) < 0.05 and abs(m["sagittal"]["b"] - 2.0) < 0.5
+    assert abs(m["lateral"]["a"] - 1.3) < 0.05 and abs(m["lateral"]["b"]) < 0.5
+    sag, lat = map_angles([20.0], [10.0], m)
+    assert abs(sag[0] - 32.0) < 1.0 and abs(lat[0] - 13.0) < 1.0
+    save_mapping(str(tmp_path / "m.json"), m, note="test")
+    assert load_mapping(str(tmp_path / "m.json")) == m
