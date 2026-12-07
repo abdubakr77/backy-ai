@@ -1,101 +1,99 @@
-"""Synthetic data generators for tests (and for trying the notebooks before the real data is in).
+"""Fake data for the tests (and for trying the notebooks without the real data).
 
-``write_fake_polyu`` writes files with the exact raw PolyU column layout: a subject leans
-forward/back/left/right while one simulated IMU per marker-strip position rotates with
-the trunk.  The geometry is consistent, so every stage of the pipeline can be checked
-end to end.
+write_fake_polyu() writes files with the exact PolyU column layout. A fake subject leans
+forward / back / left / right while the 3 fake IMUs and the 10 markers move with the
+trunk, so every step of the pipeline can be checked from start to end.
+
+imu_gain < 1 makes the IMU see only part of the trunk angle, like the real IMU 1
+(about 2/3), so the angle mapping has something to learn.
 """
-from __future__ import annotations
-
-from pathlib import Path
+import os
 
 import numpy as np
 import pandas as pd
 
-from backy.data.polyu import N_MARKERS, RAW_IMU_COLUMNS, RAW_MARKER_COLUMNS, TIME_COL
+from backy.data.polyu import N_MARKERS, TIME_COL
 
-# Simulation frame: x right, y up, z forward (left-handed, for readability).
-# Real data: the PolyU marker Z axis points BACKWARD (verified in the audit) and IMUs are
-# right-handed, so both markers and the simulated sensor use x right, y up, z backward.
-TO_SENSOR = np.diag([1.0, 1.0, -1.0])
-TO_MARKERS = TO_SENSOR
+# The simulation uses x right, y up, z forward. The PolyU markers and the IMUs use
+# x right, y up, z BACKWARD (checked in the audit), so z is flipped when writing.
+FLIP_Z = np.diag([1.0, 1.0, -1.0])
+TO_SENSOR = FLIP_Z
+TO_MARKERS = FLIP_Z
 
 
-def rotation(sag_deg: float, lat_deg: float) -> np.ndarray:
-    """Body -> world rotation for a forward lean (sag) then a right lean (lat).
-
-    World/body axes: x = right, y = up, z = forward (marker convention of the paper).
-    """
-    s, l = np.radians(sag_deg), np.radians(lat_deg)
-    # forward lean: up axis tips toward +z (rotation about x)
-    rx = np.array([[1, 0, 0], [0, np.cos(s), -np.sin(s)], [0, np.sin(s), np.cos(s)]])  # R @ e_y = [0, cos s, sin s]
-    # right lean: up axis tips toward +x (rotation about z)
-    rz = np.array([[np.cos(l), np.sin(l), 0], [-np.sin(l), np.cos(l), 0], [0, 0, 1]])  # R @ e_y = [sin l, cos l, 0]
+def rotation(sag_deg, lat_deg):
+    """Body -> world rotation for a forward lean (sag) followed by a right lean (lat)."""
+    s = np.radians(sag_deg)
+    l = np.radians(lat_deg)
+    # forward lean: the up axis tips toward +z (rotation about x)
+    rx = np.array([[1, 0, 0], [0, np.cos(s), -np.sin(s)], [0, np.sin(s), np.cos(s)]])
+    # right lean: the up axis tips toward +x (rotation about z)
+    rz = np.array([[np.cos(l), np.sin(l), 0], [-np.sin(l), np.cos(l), 0], [0, 0, 1]])
     return rz @ rx
 
 
-def lean_profile(duration_s: float, fs: float, rng: np.random.Generator) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Upright, then a sequence of hold phases at different leans, back to upright."""
+def lean_profile(duration_s, fs, rng):
+    """Upright, then holds at different leans with upright in between, smooth 1 s changes."""
     t = np.arange(0, duration_s, 1 / fs)
-    targets = [(0, 0), (25, 0), (0, 0), (-15, 0), (0, 0), (0, 20), (0, 0), (0, -20), (0, 0), (20, 15), (0, 0)]
-    seg = duration_s / len(targets)
+    holds = [(0, 0), (25, 0), (0, 0), (-15, 0), (0, 0), (0, 20), (0, 0), (0, -20), (0, 0), (20, 15), (0, 0)]
+    hold_s = duration_s / len(holds)
     sag = np.zeros_like(t)
     lat = np.zeros_like(t)
-    for k, (a, b) in enumerate(targets):
-        m = (t >= k * seg) & (t < (k + 1) * seg)
-        sag[m], lat[m] = a, b
-    kernel = np.ones(int(fs)) / int(fs)          # 1 s smooth transitions
-    sag = np.convolve(sag, kernel, mode="same") + rng.normal(0, 0.3, len(t))
-    lat = np.convolve(lat, kernel, mode="same") + rng.normal(0, 0.3, len(t))
+    for k, (a, b) in enumerate(holds):
+        inside = (t >= k * hold_s) & (t < (k + 1) * hold_s)
+        sag[inside] = a
+        lat[inside] = b
+    smooth = np.ones(int(fs)) / int(fs)
+    sag = np.convolve(sag, smooth, mode="same") + rng.normal(0, 0.3, len(t))
+    lat = np.convolve(lat, smooth, mode="same") + rng.normal(0, 0.3, len(t))
     return t, sag, lat
 
 
-def session_frame(duration_s: float = 60.0, fs: float = 100.0, seed: int = 0,
-                  offset_sag: float = 3.0) -> pd.DataFrame:
+def session_frame(duration_s=60.0, fs=100.0, seed=0, offset_sag=3.0, imu_gain=1.0):
+    """One fake trial in the raw PolyU layout (one row per sample)."""
     rng = np.random.default_rng(seed)
     t, sag, lat = lean_profile(duration_s, fs, rng)
-    sag = sag + offset_sag                         # subject's own "upright" is not exactly 0
+    sag = sag + offset_sag                         # the subject's own upright is not exactly 0
     n = len(t)
     data = {TIME_COL: np.round(t * 1000, 3)}
-    spine_local = np.stack([np.zeros(N_MARKERS), np.arange(N_MARKERS) * 50.0, np.zeros(N_MARKERS)], axis=1)
+
+    spine = np.stack([np.zeros(N_MARKERS), np.arange(N_MARKERS) * 50.0, np.zeros(N_MARKERS)], axis=1)
+    up = np.array([0.0, 1.0, 0.0])
     markers = np.empty((n, N_MARKERS, 3))
-    gyr_world = np.zeros((n, 3))
-    up_world = np.array([0.0, 1.0, 0.0])
-    imu_acc = {k: np.empty((n, 3)) for k in (1, 2, 3)}
+    acc = np.empty((n, 3))
     for i in range(n):
-        r = rotation(sag[i], lat[i])
-        markers[i] = (spine_local @ r.T) @ TO_MARKERS.T + np.array([0, 900, 0]) + rng.normal(0, 0.5, (N_MARKERS, 3))
-        for k in (1, 2, 3):
-            # accelerometer (in g) = world up expressed in the sensor(body) frame
-            imu_acc[k][i] = TO_SENSOR @ (r.T @ up_world) + rng.normal(0, 0.005, 3)
-    # angular rate (deg/s) roughly from angle derivatives, in body axes
-    dsag = np.gradient(sag, t)
-    dlat = np.gradient(lat, t)
-    gyr_world[:, 0] = dsag              # rotation about right axis
-    gyr_world[:, 2] = -dlat             # rotation about forward axis
+        body = rotation(sag[i], lat[i])
+        markers[i] = (spine @ body.T) @ TO_MARKERS.T + np.array([0, 900, 0]) + rng.normal(0, 0.5, (N_MARKERS, 3))
+        # the accelerometer (in g) feels world-up written in the sensor axes
+        upper_back = rotation(imu_gain * sag[i], imu_gain * lat[i])
+        acc[i] = TO_SENSOR @ (upper_back.T @ up)
+
+    # angular velocity (deg/s) from the change of the angles, on the body axes
+    gyr_body = np.zeros((n, 3))
+    gyr_body[:, 0] = imu_gain * np.gradient(sag, t)     # about the right axis
+    gyr_body[:, 2] = -imu_gain * np.gradient(lat, t)    # about the forward axis
+
     for k in (1, 2, 3):
-        acc = imu_acc[k]
-        gyr = gyr_world @ TO_SENSOR.T + rng.normal(0, 0.5, (n, 3))
-        for j, ax in enumerate("XYZ"):
-            data[f"IMU {k} - Acceleration {ax}"] = acc[:, j]
-            data[f"IMU {k} - AngularVelocity {ax}"] = gyr[:, j]
+        acc_k = acc + rng.normal(0, 0.005, (n, 3))
+        gyr_k = gyr_body @ TO_SENSOR.T + rng.normal(0, 0.5, (n, 3))
+        for j, axis in enumerate("XYZ"):
+            data[f"IMU {k} - Acceleration {axis}"] = acc_k[:, j]
+            data[f"IMU {k} - AngularVelocity {axis}"] = gyr_k[:, j]
     for i in range(N_MARKERS):
-        for j, ax in enumerate("XYZ"):
-            data[f"Marker {i + 1} - {ax}"] = markers[:, i, j]
-    df = pd.DataFrame(data)
-    assert set(RAW_IMU_COLUMNS) | set(RAW_MARKER_COLUMNS) <= set(df.columns)
-    return df
+        for j, axis in enumerate("XYZ"):
+            data[f"Marker {i + 1} - {axis}"] = markers[:, i, j]
+    return pd.DataFrame(data)
 
 
-def write_fake_polyu(root: Path, n_subjects: int = 4, sessions_per_subject: int = 2,
-                     duration_s: float = 60.0, fs: float = 50.0) -> list[Path]:
+def write_fake_polyu(root, n_subjects=4, sessions_per_subject=2, duration_s=60.0, fs=50.0, imu_gain=1.0):
+    """Write data/raw/<root>/Subject N/Trial_k.csv files. Returns the file paths."""
     paths = []
     for s in range(1, n_subjects + 1):
-        d = Path(root) / f"Subject {s}"
-        d.mkdir(parents=True, exist_ok=True)
+        folder = os.path.join(root, f"Subject {s}")
+        os.makedirs(folder, exist_ok=True)
         for k in range(1, sessions_per_subject + 1):
-            df = session_frame(duration_s, fs, seed=100 * s + k, offset_sag=1.0 * s)
-            p = d / f"Trial_{k}.csv"
-            df.to_csv(p, index=False)
-            paths.append(p)
+            df = session_frame(duration_s, fs, seed=100 * s + k, offset_sag=1.0 * s, imu_gain=imu_gain)
+            path = os.path.join(folder, f"Trial_{k}.csv")
+            df.to_csv(path, index=False)
+            paths.append(path)
     return paths

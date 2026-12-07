@@ -260,3 +260,23 @@ def test_angle_mapping_recovers_a_known_line(tmp_path):
     assert abs(sag[0] - 32.0) < 1.0 and abs(lat[0] - 13.0) < 1.0
     save_mapping(str(tmp_path / "m.json"), m, note="test")
     assert load_mapping(str(tmp_path / "m.json")) == m
+
+
+def test_mapping_learns_partial_imu_angle_end_to_end(tmp_path):
+    """The fake IMU sees 2/3 of the trunk angle (like real IMU 1); the mapping must undo it."""
+    from backy import pipeline
+    from backy.models.angle_mapping import fit_mapping, map_angles
+    write_fake_polyu(tmp_path / "data" / "raw" / "polyu", n_subjects=3, sessions_per_subject=1,
+                     duration_s=33, imu_gain=2 / 3)
+    (tmp_path / "pyproject.toml").write_text("")
+    cfg = BackyConfig(paths=Paths(root=tmp_path))
+    sessions, _ = pipeline.load_polyu(cfg, verbose=False)
+    sessions = pipeline.add_marker_angles(sessions, cfg)
+    sessions = pipeline.add_true_angles(sessions, pipeline.compute_references(sessions, cfg), cfg)
+    windows = pipeline.build_windows(sessions, cfg, "subject_first_trial", imu_ids=(1,), verbose=False)
+    m = fit_mapping(windows)
+    assert 1.35 < m["sagittal"]["a"] < 1.75 and 1.35 < m["lateral"]["a"] < 1.75, m
+    sag, _ = map_angles(windows["sag_mean"], windows["lat_mean"], m)
+    error_raw = np.mean(np.abs(windows["sag_mean"] - windows["true_sagittal_deg"]))
+    error_mapped = np.mean(np.abs(sag - windows["true_sagittal_deg"]))
+    assert error_mapped < 0.6 * error_raw, (error_raw, error_mapped)
