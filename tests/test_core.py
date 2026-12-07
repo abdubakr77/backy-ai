@@ -108,8 +108,8 @@ def test_end_to_end_pipeline_and_engine(tmp_path):
     from backy import pipeline
     from backy.features.imu import FEATURE_COLUMNS
     from backy.inference.engine import StreamingEngine
-    from backy.models.evaluation import cv_classifier
-    from backy.models.zoo import classifier_zoo, physics_predict
+    from backy.models.evaluation import angle_report, cv_classifier, cv_mapping, per_subject_report
+    from backy.models.zoo import posture_classifier
 
     write_fake_polyu(tmp_path / "data" / "raw" / "polyu", n_subjects=4, sessions_per_subject=1, duration_s=55)
     (tmp_path / "pyproject.toml").write_text("")
@@ -127,14 +127,15 @@ def test_end_to_end_pipeline_and_engine(tmp_path):
     train = windows.assign(posture_core=truth["posture_core"].to_numpy())
     assert set(train["posture_core"]) >= {"Upright", "Forward", "Backward", "Left", "Right"}
 
-    # physics baseline must already agree with marker labels on clean synthetic data
-    acc = (physics_predict(train, "posture_core", 10.0) == train["posture_core"]).mean()
-    assert acc > 0.9, acc
+    # main method (mapping + threshold) must agree with the marker labels on clean synthetic data
+    pred_sag, pred_lat, lines = cv_mapping(train, n_splits=4)
+    assert len(lines) == 4 and np.isfinite(pred_sag).all()
+    report = angle_report(train["true_sagittal_deg"], train["true_lateral_deg"], pred_sag, pred_lat, 10.0)
+    assert report["core_accuracy"] > 0.9 and report["mae_sagittal_deg"] < 3.0, report
+    assert len(per_subject_report(train, pred_sag, pred_lat, 10.0)) == 4
 
-    feats = FEATURE_COLUMNS
-    summary, preds, cm = cv_classifier(train, feats, "posture_core", classifier_zoo()["tree_d6"],
-                                       n_splits=4, verbose=False)
-    assert summary["folds"] == 4 and len(preds) == len(train)
+    pred = cv_classifier(train, FEATURE_COLUMNS, train["posture_core"], posture_classifier, n_splits=4, verbose=False)
+    assert len(pred) == len(train) and set(pred) <= set(train["posture_core"])
 
     # streaming engine reproduces offline physics predictions on a replay
     df = sessions[0]
