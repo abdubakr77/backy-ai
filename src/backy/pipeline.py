@@ -16,7 +16,7 @@ from backy.config import BackyConfig
 from backy.data import polyu
 from backy.features.imu import sample_signals, window_features
 from backy.labels.posture import majority, posture_labels, reference_offsets
-from backy.processing.markers import spine_geometry
+from backy.processing.markers import spine_angles
 from backy.processing.orientation import CalibrationFrame, lowpass, sampling_rate, tilt_angles
 
 LABEL_COLS = ("sagittal_class", "lateral_class", "posture_core", "posture_fine")
@@ -32,11 +32,10 @@ def load_polyu(cfg: BackyConfig, verbose: bool = True):
 def add_marker_geometry(sessions: list[pd.DataFrame], cfg: BackyConfig) -> list[pd.DataFrame]:
     out = []
     for df in sessions:
-        geo = spine_geometry(polyu.marker_array(df), cfg.markers)
+        geo = spine_angles(polyu.marker_array(df), cfg.markers)
         df = df.copy()
         df["sagittal_raw_deg"] = geo["sagittal_deg"]
         df["lateral_raw_deg"] = geo["lateral_deg"]
-        df["curvature_mm"] = geo["curvature_mm"]
         df["spacing_median_mm"] = geo["spacing_median_mm"]
         df["spacing_ok_ratio"] = geo["spacing_ok_ratio"]
         df["markers_valid"] = geo["valid"]
@@ -157,8 +156,7 @@ def session_windows(df: pd.DataFrame, imu_id: int, cfg: BackyConfig, raw: bool =
     for i0, i1 in zip(w["i0"], w["i1"]):
         part = df.iloc[i0:i1]
         rec = {"target_sagittal_deg": float(part["sagittal_deg"].median()),
-               "target_lateral_deg": float(part["lateral_deg"].median()),
-               "curvature_mm": float(part["curvature_mm"].median())}
+               "target_lateral_deg": float(part["lateral_deg"].median())}
         for c in LABEL_COLS:
             rec[c], rec[f"{c}_purity"] = majority(part[c])
         targets.append(rec)

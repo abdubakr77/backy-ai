@@ -13,7 +13,7 @@ from synthetic import TO_MARKERS, TO_SENSOR, rotation, write_fake_polyu  # noqa:
 from backy.alerts.policy import AlertPolicy  # noqa: E402
 from backy.config import AlertConfig, BackyConfig, Paths  # noqa: E402
 from backy.labels.posture import posture_labels  # noqa: E402
-from backy.processing.markers import spine_geometry  # noqa: E402
+from backy.processing.markers import spine_angles  # noqa: E402
 from backy.processing.orientation import CalibrationFrame, lowpass, tilt_angles  # noqa: E402
 from backy.processing.windows import window_bounds  # noqa: E402
 
@@ -24,7 +24,7 @@ def test_marker_angles_recover_known_lean():
         pts = ((local @ rotation(sag, 0).T) if lat == 0 else (local @ rotation(0, lat).T)) @ TO_MARKERS.T
         rng = np.random.default_rng(0)
         pts = pts[rng.permutation(10)]                     # order must not matter
-        g = spine_geometry(pts[None])
+        g = spine_angles(pts[None])
         assert abs(g["sagittal_deg"][0] - sag) < 0.5, (sag, g["sagittal_deg"][0])
         assert abs(g["lateral_deg"][0] - lat) < 0.5, (lat, g["lateral_deg"][0])
         assert abs(g["spacing_median_mm"][0] - 50.0) < 1e-6
@@ -34,7 +34,7 @@ def test_marker_nan_frame_is_invalid():
     pts = np.zeros((2, 10, 3))
     pts[0, :, 1] = np.arange(10) * 50.0
     pts[1, 3, 0] = np.nan
-    g = spine_geometry(pts)
+    g = spine_angles(pts)
     assert g["valid"].tolist() == [True, False]
     assert np.isnan(g["sagittal_deg"][1])
 
