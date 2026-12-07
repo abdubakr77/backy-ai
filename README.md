@@ -1,42 +1,44 @@
 # Backy AI
 
-**Movement-pattern recognition, prolonged-stillness detection and personalised posture reminders from one wearable IMU on the upper back (T4, about 11 cm below C7; ESP32).**
+**Trunk lean, movement state and personalised posture reminders from one wearable IMU on the upper back (T4, about 11 cm below C7; ESP32).**
 
 The AI part of *Backy*, a team project for the **Shoubra AI Innovators Challenge 2026**.
 
-> Backy is a habit-awareness tool. It does **not** diagnose spinal conditions, and one IMU cannot measure the shape of the whole spine. It estimates trunk tilt and movement, then decides when a reminder is useful.
+> Backy is a habit-awareness tool. It does **not** diagnose spinal conditions, and one IMU cannot measure the shape of the whole spine. It estimates how much the trunk leans and whether the user moves, then decides when a reminder is useful.
 
 ---
 
 ## What the AI does
 
 ```
-ESP32: 1 IMU at T4 (~11 cm below C7), 7 columns (timestamp_ms + acc XYZ + gyro XYZ), fixed 100 Hz
-   │  BLE / Wi-Fi, batches of ~0.5 s
+ESP32: 1 IMU at T4, 7 columns (timestamp_ms + acceleration XYZ in g + rotation speed XYZ in deg/s), 100 Hz
+   │  BLE / Wi-Fi, batches of 0.5 s
    ▼
-[1] Signal processing   gravity low-pass → tilt relative to the user's own upright calibration
-[2] Window features     2 s windows every 0.5 s: tilt stats, body-axis rotation rates, shocks
-[3] Pattern models      posture: Upright / Forward / Backward / Left / Right   (+ confidence)
-                        movement: still / micro / active
-[4] Alert policy        prolonged stillness, sustained lean, cooldown, escalation,
-                        per-user adaptation from how they respond to alerts
+[1] Tilt angles      gravity direction vs the user's own upright calibration
+                     -> sagittal angle (+ forward) and lateral angle (+ right)
+[2] Angle line       true_deg ≈ a · imu_deg + b per axis (4 numbers fitted on PolyU)
+[3] Threshold rule   per axis: beyond ± threshold = leaning -> "Forward + Left", "Upright", ...
+                     the threshold is personal (default 10°, set in the app, adapts to the user)
+[4] Movement         still / micro / active, from rotation speed and shaking
+[5] Alerts           too long still, too long leaning, cooldown, stronger alerts when ignored
    ▼
-App ← JSON result { posture, confidence, movement, static_duration_s, alert }
+App ← JSON every 0.5 s { posture: {label, sagittal_deg, lateral_deg, threshold_deg, confidence}, movement, alert }
 ```
 
-Design choices (details in [docs/architecture.md](docs/architecture.md)):
+Main choices (details in [docs/architecture.md](docs/architecture.md)):
 
-- **Calibrated features, not raw axes.** Tilt is measured against the user's own upright pose, recorded with a 3-second "Calibrate" step. This makes the features independent of how the device is mounted, so a model trained on research data can transfer to the Backy hardware.
-- **Physics baseline first.** A threshold on calibrated tilt needs no training. Every ML model is reported next to it and must beat it to be used.
-- **Subject-grouped validation only.** No person appears in both train and test.
-- **Rules + personalisation for alerts.** The alert logic is explainable and works from day one. It adapts each user's limits and escalation from their responses. It can later be replaced by a learned policy without changing the app contract.
+- **Maths first, not a black box.** Steps 1 to 3 are physics plus a straight line plus a threshold. Easy to explain, and it runs anywhere (laptop, phone, even the ESP32).
+- **The IMU sees only part of the angle.** On PolyU, IMU 1 sees about 2/3 of the whole-spine angle. We learn that with one line per axis instead of deleting data.
+- **Angles, not fixed classes.** The label comes from a threshold applied to angles, so every user can have their own threshold without retraining.
+- **Honest numbers only.** Every score comes from subject-grouped cross-validation: the people in the test part were never used for fitting.
+- **ML only as a comparison.** Notebook 03 compares the maths with ML models on the same folds. ML goes into the product only if it is clearly better, and the team decides.
 
 ## Data
 
 | Source | Role | In repo? |
 |---|---|---|
-| [PolyU Spinal-Curvature-Dataset](https://researchdata.lib.polyu.edu.hk/dataset.xhtml?persistentId=doi:10.60933/PRDR/7AGONW): 3 IMUs + 10 spine markers, standing trunk bending ([Mak et al., *Sensors* 2023](https://www.mdpi.com/1424-8220/23/13/6122)) | Training. IMU 1 (11.5 cm below C7) matches the device position (T4, about 11 cm below C7), so the product model uses IMU 1. The markers give the reference angles. | No: non-commercial licence, download it yourself |
-| **Backy test recordings**, made with the device itself (sitting, standing, moving) | **Test only**, never used for training or tuning: checks that the PolyU model transfers to our hardware | No: personal data |
+| [PolyU Spinal-Curvature-Dataset](https://researchdata.lib.polyu.edu.hk/dataset.xhtml?persistentId=doi:10.60933/PRDR/7AGONW): 3 IMUs + 10 spine markers, standing trunk bending, 14 subjects ([Mak et al., *Sensors* 2023](https://www.mdpi.com/1424-8220/23/13/6122)) | **Fitting and measuring.** IMU 1 (11.5 cm below C7) is at the device position, so the product uses IMU 1. The markers are the answer key only, never an input. | No: non-commercial licence, download it yourself |
+| **Backy test recordings**, made with the device itself (sitting, standing, moving) | **Test only**: nothing is fitted or tuned on them. They check that the PolyU method works on our hardware | No: personal data |
 
 Setup: [data/README.md](data/README.md). Dataset notes and limits: [docs/dataset_polyu.md](docs/dataset_polyu.md). Test protocol: [docs/data_collection_protocol.md](docs/data_collection_protocol.md). Device format: [docs/esp32_data_contract.md](docs/esp32_data_contract.md).
 
@@ -44,68 +46,68 @@ Setup: [data/README.md](data/README.md). Dataset notes and limits: [docs/dataset
 
 ```
 backy-ai/
-├── src/backy/                 # the importable package (all logic lives here)
-│   ├── config.py              # every tunable number in one place
+├── src/backy/                 # the package (all the logic lives here)
+│   ├── config.py              # every setting in one place
 │   ├── data/                  # PolyU loader, Backy device loader
-│   ├── processing/            # marker geometry, IMU orientation/calibration, windows
-│   ├── features/              # window features (calibrated + optional raw)
-│   ├── labels/                # posture pseudo-labels, movement states
-│   ├── models/                # model zoo, grouped CV, model bundle
-│   ├── alerts/                # alert policy + per-user profile
+│   ├── processing/            # marker angles, IMU tilt and calibration, windows
+│   ├── features/              # window features
+│   ├── labels/                # threshold rule (posture labels), movement rules
+│   ├── models/                # angle line (main), ML comparison models, grouped CV
+│   ├── alerts/                # alert policy + per-user profile and threshold
 │   ├── inference/             # streaming engine (same code offline and live)
 │   ├── serving/               # FastAPI demo server
-│   └── pipeline.py            # PolyU → window table, step by step
-├── notebooks/                 # numbered, run in order (thin: they call src/backy)
-├── tests/                     # synthetic-data tests (pytest)
-├── scripts/                   # helpers (fake data generator)
+│   └── pipeline.py            # PolyU -> window table, step by step
+├── notebooks/                 # numbered, run in order (short: they call src/backy)
+├── tests/                     # tests on fake data (pytest)
+├── scripts/                   # fake data generator
 ├── docs/                      # architecture, data, contracts, protocol
-├── firmware/                  # ESP32 side contract / sketch notes
-├── data/{raw,interim,processed}/   # git-ignored
-├── models/                    # git-ignored trained bundles
-└── reports/{figures,metrics}/ # git-ignored outputs
+├── firmware/                  # ESP32 side notes
+├── data/{raw,interim,processed}/   # ignored by git
+├── models/                    # ignored by git: angle_mapping_polyu.json
+└── reports/{figures,metrics}/ # ignored by git
 ```
 
 ## Notebooks
 
 | # | Notebook | Output |
 |---|---|---|
-| 01 | `01_data_audit` | file/schema/units/sampling checks, marker QC, IMU mount axis check → `reports/metrics/session_quality.csv` |
-| 02 | `02_labels_and_windows` | marker tilt, subject reference, pseudo-labels, window table → `data/processed/windows.csv.gz` |
-| 03 | `03_posture_models` | physics baseline vs ML, per IMU, subject-grouped CV, angle regression → `models/posture_model_polyu.joblib` |
-| 04 | `04_movement_and_alerts` | movement-state thresholds, stillness bouts, alert policy simulation and personalisation |
-| 05 | `05_streaming_and_integration` | replay a session through the streaming engine, JSON output for the app, ONNX export, API usage |
+| 01 | `01_data_audit` | file, units and sampling checks, marker quality, first-trial calibration check, IMU mounting → `data/interim/audit_decisions_polyu.json`, `reports/metrics/session_quality_polyu.csv` |
+| 02 | `02_labels_and_windows` | true angles, labels, window table for 3 IMUs × 2 calibrations → `data/processed/windows_polyu.csv.gz` |
+| 03 | `03_posture_models` | main method (tilt + line + threshold) vs ML, per subject, per IMU → `reports/metrics/posture_*_polyu.csv`, `models/angle_mapping_polyu.json` |
+| 04 | `04_movement_and_alerts` | movement thresholds, alert simulation with the personal threshold |
+| 05 | `05_streaming_and_integration` | replay through the streaming engine, JSON for the app, API demo, device test section |
 
-## Quick start
+## Quick start (Windows)
 
 ```bash
 git clone <repo-url> backy-ai && cd backy-ai
-python -m venv .venv && source .venv/bin/activate      # Windows: .venv\Scripts\activate
-pip install -e ".[dev]"
+py -m pip install -e ".[dev]"
 # put the PolyU data under data/raw/polyu/  (see data/README.md)
-pytest -q                                              # synthetic tests, no data needed
+py -m pytest -q                                        # tests on fake data, no real data needed
 jupyter lab notebooks/
 ```
 
-No data yet? `python scripts/make_fake_data.py` writes a small synthetic dataset with the PolyU layout, so you can run all notebooks end to end.
+No data yet? `py scripts/make_fake_data.py` writes a small fake dataset with the PolyU layout. Set `USE_FAKE_DATA = True` in the notebooks to run them end to end.
 
 Live demo server:
 
 ```bash
-pip install -e ".[serve]"
-BACKY_DEMO_TIME_SCALE=60 uvicorn backy.serving.api:app --host 0.0.0.0 --port 8000
+py -m pip install -e ".[serve]"
+set BACKY_DEMO_TIME_SCALE=60
+uvicorn backy.serving.api:app --host 0.0.0.0 --port 8000
 ```
 
 `BACKY_DEMO_TIME_SCALE=60` makes a 30-minute stillness limit fire after 30 seconds, for presentations. The JSON contract is in [docs/api_contract.md](docs/api_contract.md).
 
 ## Status
 
-- [x] Package, pipeline, tests on synthetic data
-- [ ] 01: audit the real PolyU files and confirm axes, units and sampling rate
-- [ ] 02–03: first real benchmark (physics vs ML, per IMU)
+- [x] Package, pipeline, tests on fake data
+- [x] 01: audit of the real PolyU files (axes, units, 100 Hz, marker quality)
+- [ ] 01 to 03 again with the first-trial calibration: real numbers for the main method vs ML
 - [ ] Backy firmware streaming with the agreed contract
-- [ ] Backy test recordings (7-column contract) and the held-out test report
+- [ ] Backy test recordings (7-column contract) and the test report
 - [ ] App integration demo
 
 ## Licence and attribution
 
-Code: [Apache License 2.0](LICENSE). The licence covers the code only. The PolyU dataset is under its own non-commercial terms and is not redistributed here. Cite Mak et al. (2023) and the dataset DOI `10.60933/PRDR/7AGONW` when presenting results.
+Code: [Apache License 2.0](LICENSE). The licence covers the code only. The PolyU dataset has its own non-commercial terms and is not shared here. Cite Mak et al. (2023) and the dataset DOI `10.60933/PRDR/7AGONW` when presenting results.
