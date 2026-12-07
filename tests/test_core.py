@@ -10,7 +10,7 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from synthetic import TO_MARKERS, TO_SENSOR, rotation, write_fake_polyu  # noqa: E402
 
-from backy.alerts.policy import AlertPolicy  # noqa: E402
+from backy.alerts.policy import AlertPolicy, UserProfile  # noqa: E402
 from backy.config import AlertConfig, BackyConfig, Paths  # noqa: E402
 from backy.labels.posture import posture_labels  # noqa: E402
 from backy.processing.markers import spine_angles  # noqa: E402
@@ -89,7 +89,7 @@ def test_alert_policy_stillness_and_personalisation():
     assert pol.profile.escalation["move_break"] >= 2
     # a response resets escalation
     pol.update(500, "Upright", 0.9, "still")
-    pol.pending["move_break"] = 500
+    pol.waiting["move_break"] = 500
     pol.update(505, "Upright", 0.9, "active")
     assert pol.profile.escalation["move_break"] == 1
 
@@ -102,6 +102,21 @@ def test_alert_policy_posture_bout():
     # low confidence does not start a bout
     pol2 = AlertPolicy(AlertConfig(posture_limit_s=20, posture_limit_range_s=(5, 100)))
     assert not any(pol2.update(t, "Forward", 0.3, "micro")["alert"] for t in np.arange(0, 40, 1.0))
+
+
+def test_lean_threshold_is_personal_and_adapts():
+    cfg = AlertConfig(posture_limit_s=10, posture_limit_range_s=(5, 100), cooldown_s=20, response_window_s=5)
+    pol = AlertPolicy(cfg, UserProfile(lean_threshold_deg=12.0))
+    assert pol.lean_threshold() == 12.0
+    for t in np.arange(0, 52, 1.0):                       # leans forward and ignores the alerts
+        pol.update(t, "Forward", 0.9, "micro")
+    sent = pol.profile.alerts_sent["posture_correction"]
+    ignored = sent - len(pol.waiting)
+    assert ignored >= 2 and pol.lean_threshold() == 12.0 + ignored * cfg.threshold_step_deg
+    before = pol.lean_threshold()
+    pol.update(52, "Upright", 0.9, "micro")                # responds to the last alert
+    assert pol.lean_threshold() == before - cfg.threshold_step_deg / 2
+    assert AlertPolicy(cfg, UserProfile(lean_threshold_deg=30.0)).lean_threshold() == 20.0   # range limit
 
 
 def test_end_to_end_pipeline_and_engine(tmp_path):
