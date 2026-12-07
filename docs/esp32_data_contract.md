@@ -7,7 +7,7 @@ Code that enforces it: `src/backy/data/backy_device.py` (`DEVICE_COLUMNS`, `devi
 
 - **One IMU**, worn at **T4**, on the spine between the shoulder blades.
 - How to find it: C7 is the bony bump at the base of the neck (easy to feel when the head bends forward). Vertebrae go **down** from there: C7, T1, T2, T3, T4... Measure about **11 cm down** from C7 and centre the device there.
-- Why: in the research data (PolyU), IMU 1 sits 11.5 cm below C7 (about T4). The model is trained on IMU 1, so the device sits where IMU 1 sat. A position a bit higher or lower (9-12 cm) is fine; the upright calibration removes small mounting differences.
+- Why: in the research data (PolyU), IMU 1 sits 11.5 cm below C7 (about T4). The angle line is fitted on IMU 1, so the device sits where IMU 1 sat. Keep it close to 11 cm: the upright calibration removes small differences in how the board is tilted, but not in its height on the spine, and the line was fitted at that height.
 
 ## One row = one reading = 7 columns
 
@@ -53,7 +53,7 @@ Rules:
 ## Mounting
 
 - The board sits flat on the back at T4 (about 11 cm below C7), centred on the spine. Take a photo.
-- Write down which board axis points to the wearer's **right** and which points **up**, as marked on the sensor chip or board. The AI side sets `ImuConfig.right_axis/right_sign` from that.
+- Write down which board axis points to the wearer's **right** and which points **up**, as marked on the sensor chip or board. The AI side sets `ImuConfig.device_right_axis/device_right_sign` from that.
 - The board must not move against the body. Use a tight strap or vest. A loose device measures the fabric, not the back.
 - Use a plain tight strap or vest, not a posture-corrector brace. A brace holds the back upright, so the device would not see the leaning it is meant to detect.
 
