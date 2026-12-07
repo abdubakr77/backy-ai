@@ -3,7 +3,7 @@
     sessions, skipped = load_polyu(cfg)                 # raw files -> standard frames
     sessions = add_marker_geometry(sessions, cfg)       # tilt angles from markers
     quality  = session_quality(sessions, cfg)           # one row per file
-    refs     = reference_offsets(...)                   # near-upright offset per subject
+    refs     = compute_references(sessions, cfg)        # near-upright offset per subject
     sessions = add_pseudo_labels(sessions, refs, cfg)   # frame labels
     windows  = build_windows(sessions, cfg)             # features + window labels, per IMU
 """
@@ -15,11 +15,11 @@ import pandas as pd
 from backy.config import BackyConfig
 from backy.data import polyu
 from backy.features.imu import sample_signals, session_features
-from backy.labels.posture import majority, posture_labels, reference_offsets
+from backy.labels.posture import majority, posture_labels, subject_reference
 from backy.processing.markers import spine_angles
 from backy.processing.orientation import CalibrationFrame, lowpass, sampling_rate, tilt_angles
 
-LABEL_COLS = ("sagittal_class", "lateral_class", "posture_core", "posture_fine")
+LABEL_COLS = ("sagittal_class", "lateral_class", "posture", "posture_core")
 
 
 def load_polyu(cfg: BackyConfig, verbose: bool = True):
@@ -71,11 +71,11 @@ def session_quality(sessions: list[pd.DataFrame], cfg: BackyConfig) -> pd.DataFr
 def compute_references(sessions: list[pd.DataFrame], cfg: BackyConfig) -> pd.DataFrame:
     cols = ["subject_id", "session_id", "sagittal_raw_deg", "lateral_raw_deg"]
     angles = pd.concat([df[cols] for df in sessions], ignore_index=True)
-    return reference_offsets(angles, cfg.labels.baseline_scope, cfg.labels.baseline_lowest_percent)
+    return subject_reference(angles, cfg.labels.baseline_lowest_percent)
 
 
 def add_pseudo_labels(sessions: list[pd.DataFrame], refs: pd.DataFrame, cfg: BackyConfig) -> list[pd.DataFrame]:
-    key = {"subject": "subject_id", "session": "session_id"}[cfg.labels.baseline_scope]
+    key = "subject_id"
     ref = refs.set_index(key)
     out = []
     for df in sessions:
@@ -95,7 +95,7 @@ def calibration_reference(df: pd.DataFrame, imu_id: int, cfg: BackyConfig) -> np
     if cfg.imu.calibration == "first_seconds":
         mask = df["t_s"].to_numpy() < cfg.imu.calibration_s
     elif cfg.imu.calibration == "marker_upright":
-        mask = (df["posture_fine"] == "Upright").to_numpy()
+        mask = (df["posture"] == "Upright").to_numpy()
     else:
         raise ValueError(cfg.imu.calibration)
     sel = acc[mask]
@@ -112,7 +112,7 @@ def imu_axis_search(sessions: list[pd.DataFrame], imu_id: int, cfg: BackyConfig)
     """
     rows = []
     for df in sessions:
-        g_ref = calibration_reference(df.assign(posture_fine="Upright"), imu_id, cfg)
+        g_ref = calibration_reference(df.assign(posture="Upright"), imu_id, cfg)
         if g_ref is None:
             continue
         acc = df[polyu.imu_cols(imu_id, "acc")].to_numpy(float)

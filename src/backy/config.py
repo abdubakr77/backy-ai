@@ -110,8 +110,7 @@ class ImuConfig:
 class LabelConfig:
     lean_threshold_deg: float = 10.0       # pseudo-label threshold, NOT a clinical cut-off
     baseline_lowest_percent: float = 10.0  # near-upright reference = lowest X% tilt frames
-    baseline_scope: str = "subject"        # "subject" or "session"
-    # Training target: "sagittal_class", "lateral_class", "posture_core" or "posture_fine".
+    # Training target: "sagittal_class", "lateral_class", "posture_core" or "posture".
     target: str = "posture_core"
 
 

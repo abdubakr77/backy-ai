@@ -71,7 +71,7 @@ def test_window_bounds_time_aligned():
 def test_posture_labels():
     df = posture_labels([0, 15, -15, 0, 0, 20, 12], [0, 0, 0, 15, -15, 12, 20], 10)
     assert df["posture_core"].tolist() == ["Upright", "Forward", "Backward", "Right", "Left", "Forward", "Right"]
-    assert df["posture_fine"].tolist()[5] == "Forward+Right"
+    assert df["posture"].tolist()[5] == "Forward + Right"
 
 
 def test_alert_policy_stillness_and_personalisation():
