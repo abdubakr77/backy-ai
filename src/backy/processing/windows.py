@@ -1,15 +1,13 @@
-"""Sliding windows over a time-indexed session."""
-from __future__ import annotations
-
+"""Sliding windows over the time column of a session."""
 import numpy as np
 
 
-def window_bounds(t_s: np.ndarray, window_s: float, hop_s: float) -> list[tuple[int, int, float]]:
-    """Return (start_idx, end_idx_exclusive, t_end) for windows [t_end - window_s, t_end).
+def window_bounds(t_s, window_s, hop_s):
+    """List of (start_index, end_index, t_end) for windows covering [t_end - window_s, t_end).
 
-    Windows are aligned on *time*, not sample count, so gaps and jitter in the
-    device clock do not shift labels.  t_end is the time at which an online system
-    would emit the prediction (causal).
+    Windows are placed by TIME, not by row count, so a missing row or a slightly
+    different sampling rate does not shift them. t_end is when a live system would
+    give its answer, so a window only uses the past.
     """
     t = np.asarray(t_s, dtype=float)
     if len(t) == 0:
