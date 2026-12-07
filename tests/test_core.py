@@ -106,7 +106,7 @@ def test_alert_policy_posture_bout():
 
 def test_end_to_end_pipeline_and_engine(tmp_path):
     from backy import pipeline
-    from backy.features.imu import feature_columns
+    from backy.features.imu import FEATURE_COLUMNS
     from backy.inference.engine import StreamingEngine
     from backy.models.evaluation import cv_classifier
     from backy.models.zoo import classifier_zoo, physics_predict
@@ -130,7 +130,7 @@ def test_end_to_end_pipeline_and_engine(tmp_path):
     acc = (physics_predict(train, "posture_core", 10.0) == train["posture_core"]).mean()
     assert acc > 0.9, acc
 
-    feats = feature_columns(train)
+    feats = FEATURE_COLUMNS
     summary, preds, cm = cv_classifier(train, feats, "posture_core", classifier_zoo()["tree_d6"],
                                        n_splits=4, verbose=False)
     assert summary["folds"] == 4 and len(preds) == len(train)

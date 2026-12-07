@@ -14,7 +14,7 @@ import pandas as pd
 
 from backy.config import BackyConfig
 from backy.data import polyu
-from backy.features.imu import sample_signals, window_features
+from backy.features.imu import sample_signals, session_features
 from backy.labels.posture import majority, posture_labels, reference_offsets
 from backy.processing.markers import spine_angles
 from backy.processing.orientation import CalibrationFrame, lowpass, sampling_rate, tilt_angles
@@ -136,7 +136,7 @@ def imu_axis_search(sessions: list[pd.DataFrame], imu_id: int, cfg: BackyConfig)
     return res.sort_values("score", ascending=False)
 
 
-def session_windows(df: pd.DataFrame, imu_id: int, cfg: BackyConfig, raw: bool = False) -> pd.DataFrame:
+def session_windows(df: pd.DataFrame, imu_id: int, cfg: BackyConfig) -> pd.DataFrame:
     g_ref = calibration_reference(df, imu_id, cfg)
     if g_ref is None:
         return pd.DataFrame()
@@ -146,10 +146,9 @@ def session_windows(df: pd.DataFrame, imu_id: int, cfg: BackyConfig, raw: bool =
     sig = sample_signals(
         t, df[polyu.imu_cols(imu_id, "acc")].to_numpy(float),
         df[polyu.imu_cols(imu_id, "gyr")].to_numpy(float),
-        frame, g_scale=float(np.linalg.norm(g_ref)),
-        lowpass_n=max(1, round(cfg.imu.gravity_lowpass_s * fs)),
+        frame, lowpass_n=max(1, round(cfg.imu.gravity_lowpass_s * fs)),
     )
-    w = window_features(sig, cfg.windows.window_s, cfg.windows.hop_s, fs, cfg.windows.min_fill_ratio, raw=raw)
+    w = session_features(sig, cfg.windows.window_s, cfg.windows.hop_s, fs, cfg.windows.min_fill_ratio)
     if w.empty:
         return w
     targets = []
@@ -168,11 +167,11 @@ def session_windows(df: pd.DataFrame, imu_id: int, cfg: BackyConfig, raw: bool =
 
 
 def build_windows(sessions: list[pd.DataFrame], cfg: BackyConfig, imu_ids=(1, 2, 3),
-                  raw: bool = False, verbose: bool = True) -> pd.DataFrame:
+                  verbose: bool = True) -> pd.DataFrame:
     parts = []
     for i, df in enumerate(sessions, 1):
         for k in imu_ids:
-            parts.append(session_windows(df, k, cfg, raw=raw))
+            parts.append(session_windows(df, k, cfg))
         if verbose and (i % 10 == 0 or i == len(sessions)):
             print(f"windows: {i}/{len(sessions)} sessions")
     return pd.concat([p for p in parts if not p.empty], ignore_index=True)

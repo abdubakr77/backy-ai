@@ -19,7 +19,7 @@ import pandas as pd
 from backy.alerts.policy import AlertPolicy, UserProfile
 from backy.config import BackyConfig
 from backy.data.polyu import imu_cols
-from backy.features.imu import sample_signals, slice_features
+from backy.features.imu import sample_signals, window_features
 from backy.labels.movement import movement_state
 from backy.labels.posture import posture_labels
 from backy.models.bundle import ModelBundle
@@ -97,12 +97,12 @@ class StreamingEngine:
         fs = self.fs_hz or sampling_rate(self._t)
         fs = fs if np.isfinite(fs) else 50.0
         lp_n = max(1, round(self.cfg.imu.gravity_lowpass_s * fs))
-        sig = sample_signals(self._t, self._acc, self._gyr, self.frame, self.g_scale, lp_n)
+        sig = sample_signals(self._t, self._acc, self._gyr, self.frame, lp_n)
         i0 = int(np.searchsorted(self._t, t_end - self.window_s, side="left"))
         i1 = int(np.searchsorted(self._t, t_end, side="left"))
         if i1 - i0 < 3:
             return {"t": round(t_end, 2), "status": "insufficient_samples"}
-        feats = slice_features(sig, i0, i1, raw=False)
+        feats = window_features(sig, i0, i1)
 
         if self.bundle is None:
             label = posture_labels([feats["sag_mean"]], [feats["lat_mean"]], self.threshold)["posture_core"][0]
@@ -116,7 +116,7 @@ class StreamingEngine:
             if label == "Neutral":          # single-axis targets (sagittal_class / lateral_class)
                 label = "Upright"
 
-        movement = str(movement_state([feats["gyr_mag_p90"]], [feats["acc_mag_std_g"]], self.cfg.movement)[0])
+        movement = str(movement_state([feats["gyr_mag_p90"]], [feats["acc_mag_std"]], self.cfg.movement)[0])
         decision = self.policy.update(t_end, label, confidence, movement)
         return {
             "t": round(t_end, 2),
